@@ -1,17 +1,28 @@
 # Remove all comments for .env
 #
-# Public ports for Internet or Load balance proxy
-NGINX_PROD_PORT=8043
-NGINX_DEV_PORT=9043
-PUBLIC_PROD_PORT=80
+# Domain and Hostname
+HOSTNAME=your_hostname
+DOMAIN=your_domain.com
+
+# SSL Configuration
 SSL_ENABLED=false
 
-# Virtual Table Top FQDN vtt.foobar.com
-HOSTNAME=vtt
-DOMAIN=foobar.com
+# Port Configuration
+NGINX_PROD_PORT=80
+# PUBLIC_PROD_PORT is often the same as NGINX_PROD_PORT if not behind another reverse proxy
+PUBLIC_PROD_PORT=80
+NGINX_DEV_PORT=8080
 
-# Default FoundryVTT version to execute using ./vttctl start
+# Default FoundryVTT version
+# Example: DEFAULT_VER=11.315
 DEFAULT_VER=
 
-# Default Timezone
-TIMEZONE=UTC
+# Development Environment
+DEV_ENABLED=false
+
+# User and Group ID for Docker volumes (usually not needed to be set manually here, script might determine)
+# UID=1000
+# GID=1000
+
+# Backup refresh interval for the backup listing page (in milliseconds)
+# BACKUP_REFRESH=300000

@@ -1,15 +1,16 @@
-.env
-downloads/*
-backups
-clonedata.sh
-.venv
-*.pyc
-*.pyo
-*.pyd
-*.spec
-build
-dist
-build/
-.venv/
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
 dist/
-*.spec
+build/
+*.egg
+venv/
+.env
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo

@@ -1,0 +1,6 @@
+python-dotenv
+docker
+requests
+netifaces
+distro
+colorama
