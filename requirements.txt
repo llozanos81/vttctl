@@ -1,6 +1,9 @@
+click
 python-dotenv
 docker
 requests
-netifaces
-distro
-colorama
+pytest
+rich
+pydantic
+pydantic-settings
+psutil

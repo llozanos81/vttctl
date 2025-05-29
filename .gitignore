@@ -3,14 +3,22 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
-*.egg-info/
-dist/
-build/
-*.egg
+
+# Virtual environment
+.venv/
 venv/
-.env
-# IDE / Editor
-.vscode/
+ENV/
+env/
+env.bak/
+venv.bak/
+
+# Pytest
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE specific
 .idea/
+.vscode/
 *.swp
 *.swo
