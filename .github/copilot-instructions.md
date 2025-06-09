@@ -323,8 +323,9 @@ Each commit must follow the format and include a brief description.
 ## Change Logging
 
 - Each time you generate code, add a summarized change to `CHANGELOG.md`.
-- Follow semantic versioning guidelines.
-- Include date and description of changes.
+- Follow [Semantic Versioning](https://semver.org/) guidelines.
+- Each entry must include the date (`YYYY-MM-DD`), version, and a concise description of the change.
+- Ensure the changelog is kept up to date with every commit that modifies functionality.
 
 ---
 
@@ -332,6 +333,9 @@ Each commit must follow the format and include a brief description.
 
 - Include unit tests for all new functionality; maintain at least 80% code coverage.
 - Add integration tests for API endpoints and critical workflows.
+- Use automated test runners (e.g., `pytest`, `unittest discover`) in CI pipelines.
+- Ensure tests are reliable, isolated, and repeatable.
+- Mock external dependencies and services in tests to avoid side effects.
 
 ---
 
@@ -340,3 +344,5 @@ Each commit must follow the format and include a brief description.
 - Always use a Python 3 virtual environment; create and activate one if it does not exist.
 - For web applications (e.g., Flask), use commands like `python3 -m <module_name> run` instead of direct script execution (e.g., `flask run`) to ensure proper module context.
 - Maintain a `requirements.txt` file for Python project dependencies and keep it updated.
+- Regularly review and update dependencies to address security vulnerabilities and compatibility issues.
+- Use dependency management tools (e.g., `pip-tools`, `pipenv`, or `poetry`) where appropriate for reproducible builds.
