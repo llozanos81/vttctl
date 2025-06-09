@@ -1,3 +1,209 @@
+# Copilot-Driven Development Guidelines
+
+## Overview
+
+These guidelines establish best practices for using GitHub Copilot in our Python migration project (Bash CLI → Python → future web). Our goals are feature-focused changes, high code quality, and maintainable architecture. All Copilot suggestions must be reviewed by a human and adhere to the rules below. The final product will:
+
+- Run in an Alpine Linux Docker container (multi-arch: x86_64 and arm64)  
+- Be resource-optimized  
+- Use proven frameworks  
+
+## 1. Change Scope and Feature Isolation
+
+1. **Single-Feature Focus**  
+   - Each Copilot-generated edit must only implement the requested feature or fix.  
+   - Do not introduce unrelated changes. Limit changes to exactly what the feature requires.
+
+2. **Atomic Commits**  
+   - Every commit should be atomic (one change/feature per commit).  
+   - Ensures clear history and easy rollbacks. Do not bundle multiple features or unrelated fixes.
+
+3. **Branch per Feature**  
+   - Use a separate Git branch for each feature or bug-fix.  
+   - Merge only after review to keep `main` stable.
+
+4. **No Scope Creep**  
+   - Avoid extending Copilot prompts beyond the current task.  
+   - New features or fixes go in new branches.
+
+## 2. Version Control and Change Logs
+
+### Conventional Commits
+- Follow [Conventional Commits](https://www.conventionalcommits.org/) style:  
+  - **feat:** for new features  
+  - **fix:** for bug fixes  
+  - **docs:** for documentation only changes  
+  - **style:** for formatting, linting, etc.  
+  - **refactor:** code restructuring without feature or bug changes  
+  - **test:** adding or updating tests  
+  - **chore:** other tasks (build scripts, dependencies)  
+
+**Examples:**
+```
+feat: add user authentication module
+fix: handle empty input in parse_args
+docs: update CLI usage examples
+```
+
+### CHANGELOG File
+- Maintain `CHANGELOG.md` with entries in **reverse chronological order**.  
+- Each entry includes the date (`YYYY-MM-DD`) and a brief description.
+
+| Date       | Change Description                                        |
+|------------|-----------------------------------------------------------|
+| 2025-05-30 | Added new `--verbose` flag to CLI parser                  |
+| 2025-05-25 | Fixed crash on null input in web handler                  |
+
+---
+
+### Semantic Versioning
+- Versions follow `MAJOR.MINOR.PATCH`  
+  - **MAJOR**: incompatible API changes  
+  - **MINOR**: backward-compatible features  
+  - **PATCH**: backward-compatible bug fixes  
+
+## 3. Documentation and Code Style
+
+1. **Docstrings for Public APIs**  
+   - Every function, class, and module must have a clear docstring.  
+   - Follow PEP 257 and include parameters, return values, and exceptions.
+
+```
+def calculate_area(radius: float) -> float:
+    """Calculate circle area.
+
+    Args:
+        radius (float): Radius of the circle.
+
+    Returns:
+        float: Computed area of the circle.
+
+    Raises:
+        ValueError: If `radius` is negative.
+    """
+    ...
+```
+
+2. **Type Annotations**  
+   - Use Python type hints for all function signatures and class attributes.  
+
+3. **PEP 8 Compliance**  
+   - Indentation: 4 spaces, no tabs  
+   - Line length ≤ 79 characters (code), ≤ 72 characters (docstrings/comments)  
+   - Naming: `lowercase_with_underscores` for functions/variables, `PascalCase` for classes  
+   - Imports: one per line; grouped by standard, third-party, local  
+   - No trailing whitespace or unused imports  
+   - Run `flake8` or `black` locally  
+
+4. **Pythonic Idioms**  
+   - Use comprehensions, `with` statements, EAFP, built-ins (`enumerate`, `zip`), etc.  
+   - Avoid deep nesting; break logic into helpers.
+
+---
+
+## 4. Error Handling and Validation
+
+1. **Exception Safety**  
+   - Do not use bare `except:`. Catch specific exceptions or `except Exception:`.  
+   - Ensure cleanup in `finally` blocks when needed.
+
+2. **Input Validation**  
+   - Validate CLI args, env vars, API inputs before use.  
+   - Use libraries like `argparse`, Typer, or Click.
+
+3. **Error Logging**  
+   - Use Python’s `logging` module for warnings and errors (no `print` for errors).  
+   - Include context in log messages.
+
+---
+
+## 5. Architecture and Modularity
+
+1. **Modular Design**  
+   - Organize code into small, single-responsibility modules/packages.  
+
+2. **Reusability**  
+   - Refactor common logic into shared utilities instead of duplicating.
+
+3. **Future-Proof CLI/Web**  
+   - Implement core logic in plain Python modules.  
+   - CLI entry point and web controllers should both call the same core layer.
+
+4. **Frameworks and Libraries**  
+   - CLI: `argparse`, Typer, or Click  
+   - Web: Flask, Django, or FastAPI  
+   - Ensure Alpine Linux compatibility and active maintenance.
+
+---
+
+## 6. Testing
+
+1. **Unit Tests**  
+   - Use `unittest` for every feature/fix. Cover typical and edge cases.  
+   - Name test files `test_<module>.py`.
+
+2. **Test Isolation**  
+   - Tests must be independent and deterministic.  
+   - Use `setUp`/`tearDown` or fixtures; mock external dependencies.
+
+3. **Continuous Inclusion**  
+   - Keep tests in the repo. Run locally before commits.
+
+---
+
+## 7. Deployment and Performance
+
+1. **Docker & Multi-Arch**  
+   - Use multi-stage `Dockerfile` on Alpine Linux (x86_64 & arm64).  
+   - List dependencies in `requirements.txt` or `setup.py`.
+
+2. **Resource Optimization**  
+   - Keep image lean; avoid heavy packages.  
+   - Use `asyncio` or concurrency if beneficial. Profile and optimize hotspots.
+
+3. **Portability**  
+   - Rely on cross-platform standard libraries. No OS-specific hacks.
+
+---
+
+## 8. UI/UX Considerations
+
+1. **Intuitive CLI**  
+   - Provide clear `--help` messages, sensible defaults, subcommands.
+
+2. **Future Web UI**  
+   - Design RESTful endpoints; use HTML/CSS templates or modern front-end frameworks.  
+   - Manage config via environment variables or settings files.
+
+---
+
+## 9. Documentation and Maintainability
+
+1. **README and Docs**  
+   - Update `README.md` with usage examples and configuration instructions.
+
+2. **Change History**  
+   - Besides `CHANGELOG.md`, document design decisions in `DEVELOPMENT.md`.
+
+3. **Code Reviews**  
+   - All Copilot additions require manual review for guideline compliance and test coverage.
+
+---
+
+### Appendix: Commit Types (Conventional Commits)
+
+| Type         | Description                                         | Example                                 |
+|--------------|-----------------------------------------------------|-----------------------------------------|
+| **feat:**    | A new feature for the user                          | `feat: add docker multi-arch support`   |
+| **fix:**     | A bug fix                                           | `fix: correct path parsing error`       |
+| **docs:**    | Documentation only changes                          | `docs: update CLI usage examples`       |
+| **style:**   | Code style changes (formatting, lint fixes)         | `style: apply black formatting`         |
+| **refactor:**| Code changes without feature/fix                    | `refactor: simplify parsing logic`      |
+| **test:**    | Adding or correcting tests                          | `test: add unit tests for login`        |
+| **chore:**   | Other tasks (build scripts, dependencies)           | `chore: update dependencies`            |
+
+Each commit must follow the format and include a brief description.
+
 ## General Guidelines
 - Follow the coding standards and best practices outlined in this document.
 - Always provide clear, concise, and well-documented code.
