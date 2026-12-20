@@ -40,6 +40,13 @@ before supporting a new major.
 | 13 | 22.x | 3.22 |
 | 14 | 24.x (needs ≥ 24.22.3) | 3.24 |
 
+`migratesFrom` (default: major − 2) is the oldest generation whose world
+data a major still migrates. It follows FoundryVTT's compatibility shims
+(`{since: N, until: N+2}`); worlds record the version that last migrated
+them in `world.json` `coreVersion`, and FoundryVTT refuses data from a
+newer core ("cannot be migrated"). vttctl uses both rules for restores and
+upgrades.
+
 Do not run `npm install -g npm@latest` in the image. New npm releases
 require newer Node versions and break older majors.
 

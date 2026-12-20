@@ -31,7 +31,7 @@ All files vttctl manages live in `~/.vttctl`. Use `--home DIR` or
    - **Destructive.** Ask the user every time, and name the target:
      - `clean --all` deletes the user data volumes;
      - `cleanup [ver|--all]` deletes zips, extracted files and images;
-     - `restore`, `restore-tar` and `restoredev` overwrite the user data with the archive (files not in the archive are kept);
+     - `restore`, `restore-tar` and `restoredev` replace the user data with the archive (`--merge` overlays it instead; a failed restore puts the previous data back);
      - `backup --cleanup` deletes backups;
      - `docker volume rm`.
 
@@ -48,7 +48,8 @@ All files vttctl manages live in `~/.vttctl`. Use `--home DIR` or
 | New FoundryVTT version | `vttctl download "<url>"` → `vttctl upgrade <ver>` |
 | Switch version | `vttctl default <ver>` → `vttctl restart` |
 | Back up | `vttctl backup` (`--stop` for a consistent copy while nobody plays) |
-| Restore own backup | `vttctl backup` → `vttctl restore <file>` |
+| Restore own backup | `vttctl backup inspect <file>` → `vttctl restore <file> --backup-first` |
+| Restore into a newer version | `vttctl restore <file> --to <ver>` (the backup's version or newer, within `migratesFrom`) |
 | Restore foreign archive | `vttctl restore-tar <file.tar[.gz/.bz2]>` |
 | Process hung, container fine | `vttctl reload` (restarts only PM2's node process) |
 | Move from old bash install | `vttctl migrate --from /path/to/checkout` → `vttctl validate` → `vttctl restart` |

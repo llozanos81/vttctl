@@ -17,6 +17,17 @@ existing install, run `vttctl migrate --from <old checkout>`.
   and published with `checksums.txt` by GitHub Actions on every `v*` tag.
 - `install.sh` one-line installer that verifies the SHA-256 checksum.
 - Ubuntu 26.04 support.
+- Backups record the FoundryVTT version and each world's version in a
+  `vttctl-backup.json` manifest (first archive entry and `<file>.json`).
+  `vttctl backup inspect` shows them and the versions a backup can be
+  restored into.
+- `restore --to <version>` restores into the backup's version or a newer one
+  and makes it the default; restores and `upgrade` refuse versions that
+  cannot read the data (older than the backup, or more than two
+  generations newer than its oldest world, see `migratesFrom` in
+  `foundryvtt.json`). `--force` overrides.
+- `restore --backup-first` and `--merge`; `/admin` restores choose the
+  target version and back up the current data first.
 - FoundryVTT v14 support (Node.js 24 on Alpine 3.24).
 - `~/.vttctl` home directory (override with `--home` or `VTTCTL_HOME`) for
   `.env`, downloads, extracted releases, backups and the Compose files.
@@ -70,6 +81,13 @@ existing install, run `vttctl migrate --from <old checkout>`.
 
 ### Fixed
 
+- A restore extracted over the current data, so restoring an older backup
+  mixed two versions' LevelDB files and kept worlds created after the
+  backup. It now replaces the user data and puts the previous data back on
+  failure.
+- Restores sanitize the archive: `..` paths are rejected, and symbolic
+  links (which could expose `Config/` to players through `Data/`), devices
+  and setuid bits are dropped.
 - Images built from the Electron "Linux" zip no longer include the desktop
   runtime (Chromium, ~700 MB): only `resources/app` is sent to the build.
 - FoundryVTT 9.280 zips were rejected: their `package.json` says

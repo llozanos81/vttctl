@@ -205,7 +205,12 @@ vttctl backup --cleanup     # pick old backups to delete
 ```
 
 Backups are written to `~/.vttctl/backups/FoundryVTT/` as
-`foundry_userdata_<version>-<YYYYMMDD>.tar`, each with an `.md5` file. You
+`foundry_userdata_<version>-<YYYYMMDD>.tar`, each with an `.md5` file. The
+first entry of the archive, `vttctl-backup.json` (also kept next to it as
+`<file>.json`), records the FoundryVTT version that ran on the data and,
+for each world, the version that last migrated it. `vttctl backup inspect
+<file>` shows them and the installed versions the backup can be restored
+into. You
 can download them from `http(s)://<fqdn>:<port>/backups/`. This page uses
 HTTP basic auth with the user `admin`. vttctl creates a random password the
 first time and prints it once. To change it:
@@ -220,16 +225,36 @@ To upload a backup made elsewhere, use the Backups tab in `/admin`.
 Restore:
 
 ```bash
-vttctl restore                    # choose one of your backups
-vttctl restore-tar ./world.tar.gz # any FoundryVTT user-data archive
-vttctl restoredev                 # latest backup into the dev instance
+vttctl restore                          # choose one of your backups
+vttctl restore <file> --to 13.351       # restore into a newer version (it becomes the default)
+vttctl restore <file> --backup-first    # keep a copy of the current data first
+vttctl restore-tar ./world.tar.gz       # any FoundryVTT user-data archive
+vttctl restoredev                       # latest backup into the dev instance
 ```
 
-A restore extracts the archive over the user data volume. Files in the
-archive overwrite the current ones. Files that are not in the archive, such
-as worlds created after the backup, are kept. vttctl asks for confirmation
-first. It also stops FoundryVTT during the restore and starts it again
-afterwards.
+A restore **replaces** the user data: the current files are moved aside,
+the archive is extracted, and if anything fails the previous data is put
+back. Use `--merge` to extract over the current files instead. vttctl asks
+for confirmation first, and stops FoundryVTT during the restore.
+
+The target version (`DEFAULT_VER`, or `--to`) must be able to read the
+backup:
+
+- it must be the backup's version or newer, because FoundryVTT never
+  downgrades data;
+- it must migrate the oldest world in the backup. Each FoundryVTT release
+  keeps migrations for about two generations (v14 reads data from v12 and
+  v13), as set by `migratesFrom` in `foundryvtt.json`. Older backups are
+  upgraded in steps: restore into an intermediate version, launch every
+  world once, take a backup, and repeat.
+
+Worlds migrate the first time they are launched in the new version, so
+launch each one and then take a new backup. `vttctl upgrade` applies the
+same check to the current worlds. `--force` skips the check.
+
+Archives made outside vttctl have no manifest: vttctl reads them once to
+find their worlds' versions. Symbolic links, device files and paths with
+`..` are never restored.
 
 ## Upgrading FoundryVTT
 
