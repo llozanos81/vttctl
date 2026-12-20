@@ -3,7 +3,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 ARCHES  := amd64 arm64
 GOFLAGS_BUILD := -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: build test integration lint docs dist clean
+.PHONY: build test integration e2e lint docs dist clean
 
 ## build: build ./vttctl for this machine
 build:
@@ -21,7 +21,7 @@ integration:
 lint:
 	@test -z "$$(gofmt -l .)" || (echo "gofmt needed:"; gofmt -l .; exit 1)
 	go vet ./...
-	golangci-lint run
+	golangci-lint run --build-tags=e2e,integration
 
 ## docs: regenerate docs/commands.md from the command tree
 docs:
@@ -37,3 +37,7 @@ dist:
 
 clean:
 	rm -rf dist vttctl
+
+## e2e: full end-to-end suite in Docker-in-Docker (VTTCTL_E2E_ZIPS=dir for real releases)
+e2e:
+	go test -tags e2e -count=1 -timeout 90m -v ./e2e
