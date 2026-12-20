@@ -1,21 +1,18 @@
 import sys
 import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'python'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-import pytest
-import argparse
-from vttctl import main
+from click.testing import CliRunner
 
-def test_main_no_args(capsys):
-    # Test main with no args
-    args = argparse.Namespace()
-    main(args)
-    captured = capsys.readouterr()
-    assert captured.out.strip() == "Namespace()"
+from vttctl.cli.main import cli, __version__
 
-def test_main_with_download_arg(capsys):
-    # Test main with download arg
-    args = argparse.Namespace(download='test_url')
-    main(args)
-    captured = capsys.readouterr()
-    assert captured.out.strip() == "Namespace(download='test_url')"
+
+def test_cli_no_args_shows_help():
+    result = CliRunner().invoke(cli, [])
+    assert "VTT Control" in result.output
+
+
+def test_cli_version_option():
+    result = CliRunner().invoke(cli, ["--version"])
+    assert result.exit_code == 0
+    assert __version__ in result.output
