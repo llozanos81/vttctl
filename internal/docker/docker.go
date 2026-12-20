@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/llozanos81/vttctl/internal/config"
 	"github.com/llozanos81/vttctl/internal/execx"
@@ -50,6 +52,10 @@ func Vars(c config.Config) string {
 
 // ComposeEnv is the environment the Compose files interpolate.
 func (c *Client) ComposeEnv() []string {
+	sock, profiles := Socket(), ""
+	if c.Cfg.WebAdmin {
+		profiles = AgentProfile
+	}
 	return []string{
 		"VARS=" + Vars(c.Cfg),
 		"TAG=" + c.Cfg.DefaultVer,
@@ -58,7 +64,48 @@ func (c *Client) ComposeEnv() []string {
 		"NGINX_DEV_PORT=" + strconv.Itoa(c.Cfg.NginxDevPort),
 		"FOUNDRY_UID=" + strconv.Itoa(c.Cfg.FoundryUID),
 		"FOUNDRY_GID=" + strconv.Itoa(c.Cfg.FoundryGID),
+		"VTTCTL_HOME=" + c.Paths.Home,
+		"VTTCTL_UID=" + strconv.Itoa(os.Getuid()),
+		"VTTCTL_GID=" + strconv.Itoa(os.Getgid()),
+		"DOCKER_SOCKET=" + sock,
+		"DOCKER_GID=" + strconv.FormatUint(uint64(socketGID(sock)), 10),
+		"COMPOSE_PROFILES=" + profiles,
 	}
+}
+
+// AgentProfile is the Compose profile of the backups web agent.
+const AgentProfile = "agent"
+
+// AgentService is the Compose service of the backups web agent.
+const AgentService = "agent"
+
+// Socket returns the Docker socket path for the agent to mount.
+func Socket() string {
+	// Inside the agent and job containers the socket is mounted at
+	// /var/run/docker.sock, but mounts must name the host path.
+	if s := os.Getenv("VTTCTL_DOCKER_SOCKET"); s != "" {
+		return s
+	}
+	if h := os.Getenv("DOCKER_HOST"); strings.HasPrefix(h, "unix://") {
+		return strings.TrimPrefix(h, "unix://")
+	}
+	return "/var/run/docker.sock"
+}
+
+// socketGID is the group owning the Docker socket, so the agent can run
+// as the invoking user with access to Docker.
+func socketGID(path string) uint32 {
+	if g, err := strconv.ParseUint(os.Getenv("VTTCTL_DOCKER_GID"), 10, 32); err == nil {
+		return uint32(g)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return st.Gid
+	}
+	return 0
 }
 
 func (c *Client) docker(args ...string) execx.Cmd {
@@ -143,6 +190,12 @@ func (c *Client) ImageVersions(ctx context.Context) ([]string, error) {
 	}
 	sort.Strings(tags)
 	return tags, nil
+}
+
+// RemoveContainer force-removes a container.
+func (c *Client) RemoveContainer(ctx context.Context, id string) error {
+	_, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{"rm", "-f", id}})
+	return err
 }
 
 // RemoveImage deletes an image.

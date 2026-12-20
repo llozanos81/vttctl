@@ -290,6 +290,9 @@ type Entry struct {
 func Metadata(files []File, baseURL string) map[string]Entry {
 	m := map[string]Entry{}
 	for _, f := range files {
+		if f.Date == "" {
+			continue // uploaded archives with other names have no date key
+		}
 		m[f.Date] = Entry{
 			Version:  f.Version,
 			Filename: baseURL + "/backups/" + f.Name,

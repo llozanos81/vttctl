@@ -52,6 +52,15 @@ type Info struct {
 	PublicIP string
 }
 
+// OSReleasePath is /etc/os-release, or the host's copy mounted into an
+// admin job container (VTTCTL_HOST_OS_RELEASE).
+func OSReleasePath() string {
+	if p := os.Getenv("VTTCTL_HOST_OS_RELEASE"); p != "" {
+		return p
+	}
+	return "/etc/os-release"
+}
+
 // ParseOSRelease parses /etc/os-release content.
 func ParseOSRelease(r io.Reader) OS {
 	var o OS
@@ -209,7 +218,7 @@ func PublicIP(ctx context.Context, client *http.Client, url string) string {
 // skip the public address lookup.
 func Collect(ctx context.Context, client *http.Client, publicIPURL string) Info {
 	info := Info{Arch: Arch(), CPUs: runtime.NumCPU(), RAM: "N/A", PublicIP: "N/A"}
-	if f, err := os.Open("/etc/os-release"); err == nil {
+	if f, err := os.Open(OSReleasePath()); err == nil {
 		info.OS = ParseOSRelease(f)
 		_ = f.Close()
 	}

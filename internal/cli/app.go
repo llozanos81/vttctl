@@ -3,7 +3,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +46,13 @@ type App struct {
 	PublicIPURL string
 	// StatusURL overrides http://localhost:<NGINX_PROD_PORT>/api/status.
 	StatusURL string
+	// Executable returns the running binary, which is copied into the home
+	// directory for the backups agent. Nil skips the copy (tests).
+	Executable func() (string, error)
+
+	// nginxChanged is set when ensureRuntime rewrote nginx files; running
+	// web containers keep the old files until they restart.
+	nginxChanged bool
 
 	homeFlag string
 	yes      bool
@@ -69,6 +78,7 @@ func NewApp(version string) *App {
 		Version:     version,
 		Color:       term.IsTerminal(int(os.Stderr.Fd())),
 		PublicIPURL: "https://4.ident.me",
+		Executable:  os.Executable,
 	}
 }
 
@@ -103,11 +113,11 @@ All files live in ~/.vttctl (override with --home or VTTCTL_HOME).`,
 		&cobra.Group{ID: "info", Title: "Information:"},
 	)
 	root.AddCommand(
-		a.validateCmd(), a.wizardCmd(), a.migrateCmd(), a.defaultCmd(), a.upgradeCmd(),
+		a.validateCmd(), a.wizardCmd(), a.configCmd(), a.adminCmd(), a.migrateCmd(), a.defaultCmd(), a.upgradeCmd(),
 		a.downloadCmd(), a.extractCmd(), a.buildCmd(), a.cleanupCmd(),
 		a.startCmd(), a.stopCmd(), a.restartCmd(), a.reloadCmd(), a.logsCmd(),
 		a.attachCmd(), a.monitorCmd(), a.cleanCmd(),
-		a.backupCmd(), a.restoreCmd(), a.restoreTarCmd(), a.restoreDevCmd(),
+		a.backupCmd(), a.restoreCmd(), a.restoreTarCmd(), a.restoreDevCmd(), a.serveCmd(),
 		a.infoCmd(), a.statusCmd(), a.diagCmd(), a.webCmd(), a.versionCmd(),
 		a.docsCmd(),
 	)
@@ -121,6 +131,7 @@ func (a *App) setup(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	a.Paths = config.Paths{Home: h}
+	a.nginxChanged = false
 	a.Log = logx.New(a.Stderr, a.Color, a.debug)
 	a.Prompt = prompt.New(a.Stdin, a.Stderr, a.yes)
 	a.Cfg, a.cfgErr = config.Load(a.Paths.Env())
@@ -188,9 +199,20 @@ func (a *App) ensureRuntime(ctx context.Context) error {
 	}
 	for _, w := range written {
 		a.Log.Debugf("Updated %s", w)
+		if strings.Contains(w, string(filepath.Separator)+"nginx"+string(filepath.Separator)) {
+			a.nginxChanged = true
+		}
 	}
-	if err := a.ensureHtpasswd(); err != nil {
+	if err := a.ensureLogin(a.backupsLogin()); err != nil {
 		return err
+	}
+	if a.Cfg.WebAdmin {
+		if err := a.ensureLogin(a.adminLogin()); err != nil {
+			return err
+		}
+	}
+	if err := a.installAgentBinary(); err != nil {
+		return fmt.Errorf("install the backups agent: %w", err)
 	}
 	// Without index.html nginx answers /backups with 403 until the first
 	// backup exists.
@@ -212,34 +234,55 @@ func (a *App) ensureRuntime(ctx context.Context) error {
 	return nil
 }
 
-// ensureHtpasswd creates the /backups login with a random password the
-// first time, and prints the password once.
-func (a *App) ensureHtpasswd() error {
-	p := a.Paths.Htpasswd()
-	if info, err := os.Stat(p); err == nil {
-		if !info.IsDir() && info.Size() > 0 {
-			return nil
-		}
-		if info.IsDir() { // created by Docker when the file was missing
-			if err := os.Remove(p); err != nil {
-				return fmt.Errorf("%s is a directory; remove it: %w", p, err)
-			}
-		}
+// installAgentBinary copies this vttctl into ~/.vttctl/bin for the Compose
+// agent service, so the agent always runs the same version as the CLI.
+func (a *App) installAgentBinary() error {
+	if !a.Cfg.WebAdmin || a.Executable == nil {
+		return nil
 	}
-	pw, err := backup.RandomString(20, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
+	self, err := a.Executable()
 	if err != nil {
 		return err
 	}
-	line, err := backup.HtpasswdLine("admin", pw)
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return err
+	}
+	dst := a.Paths.AgentBinary()
+	if self == dst {
+		return nil
+	}
+	if dynamic, err := isDynamicELF(self); err == nil && dynamic {
+		a.Log.Warnf("This vttctl is dynamically linked, but the backups agent runs it in an Alpine container. " +
+			"Install a release binary or rebuild with CGO_ENABLED=0 to use upload and restore on the /backups page.")
+		return nil
+	}
+	want, err := os.ReadFile(self)
 	if err != nil {
 		return err
 	}
-	if err := config.WriteFileAtomic(p, []byte(line), 0o644); err != nil {
+	if have, err := os.ReadFile(dst); err == nil && bytes.Equal(have, want) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	a.Log.Warnf("Backups page login created: user admin, password %s", pw)
-	a.Log.Warnf("Store it now; change it with `vttctl backup password`.")
-	return nil
+	a.Log.Debugf("Installing %s for the backups agent", dst)
+	return config.WriteFileAtomic(dst, want, 0o755)
+}
+
+// isDynamicELF reports whether an executable needs a dynamic loader.
+func isDynamicELF(path string) (bool, error) {
+	f, err := elf.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_INTERP {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // runningMajor is the major version used to style the backup page.

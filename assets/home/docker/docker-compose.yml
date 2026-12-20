@@ -19,6 +19,27 @@ services:
       volumes:
        - foundryvtt_UserData:/home/foundry/userdata
        - ../backups/FoundryVTT/native:/home/foundry/userdata/Backups
+    agent:
+      # Agent behind /admin: runs vttctl commands as job containers and
+      # receives backup uploads. Enabled by WEB_ADMIN=true (vttctl sets
+      # COMPOSE_PROFILES=agent).
+      profiles: ["agent"]
+      image: docker:29-cli
+      restart: unless-stopped
+      user: "${VTTCTL_UID}:${VTTCTL_GID}"
+      group_add:
+        - "${DOCKER_GID}"
+      environment:
+        - DOCKER_CONFIG=/tmp/.docker
+        - VTTCTL_DOCKER_SOCKET=${DOCKER_SOCKET}
+        - VTTCTL_DOCKER_GID=${DOCKER_GID}
+      entrypoint: ["${VTTCTL_HOME}/bin/vttctl"]
+      command: ["--home", "${VTTCTL_HOME}", "serve", "--listen", ":8080"]
+      volumes:
+        - ${DOCKER_SOCKET}:/var/run/docker.sock
+        - ${VTTCTL_HOME}:${VTTCTL_HOME}
+      networks:
+        - backend
     web:
       image: nginx:alpine
       restart: always

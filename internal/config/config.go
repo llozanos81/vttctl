@@ -24,7 +24,7 @@ var ErrNotFound = errors.New(".env file not found")
 var Keys = []string{
 	"NGINX_PROD_PORT", "NGINX_DEV_PORT", "PUBLIC_PROD_PORT", "SSL_ENABLED",
 	"HOSTNAME", "DOMAIN", "DEFAULT_VER", "TIMEZONE",
-	"FOUNDRY_UID", "FOUNDRY_GID", "DEV_ENABLED",
+	"FOUNDRY_UID", "FOUNDRY_GID", "DEV_ENABLED", "WEB_ADMIN",
 }
 
 var versionRe = regexp.MustCompile(`^\d+\.\d+$`)
@@ -42,6 +42,8 @@ type Config struct {
 	FoundryUID     int
 	FoundryGID     int
 	DevEnabled     bool
+	// WebAdmin runs the agent behind the /admin web interface.
+	WebAdmin bool
 }
 
 // Defaults returns the configuration used for keys missing from .env.
@@ -55,6 +57,7 @@ func Defaults() Config {
 		Timezone:       "UTC",
 		FoundryUID:     3000,
 		FoundryGID:     3000,
+		WebAdmin:       true,
 	}
 }
 
@@ -108,6 +111,7 @@ func (c Config) Values() map[string]string {
 		"FOUNDRY_UID":      strconv.Itoa(c.FoundryUID),
 		"FOUNDRY_GID":      strconv.Itoa(c.FoundryGID),
 		"DEV_ENABLED":      strconv.FormatBool(c.DevEnabled),
+		"WEB_ADMIN":        strconv.FormatBool(c.WebAdmin),
 	}
 }
 
@@ -156,6 +160,8 @@ func (c *Config) Set(key, value string) error {
 		return atoi(&c.FoundryGID)
 	case "DEV_ENABLED":
 		return parseBool(&c.DevEnabled)
+	case "WEB_ADMIN":
+		return parseBool(&c.WebAdmin)
 	}
 	return nil // unknown keys are ignored
 }

@@ -75,13 +75,26 @@ func (p Paths) ComposeProd() string { return p.join("docker", "docker-compose.ym
 // ComposeDev is the development Compose file.
 func (p Paths) ComposeDev() string { return p.join("docker", "docker-compose-dev.yml") }
 
+// Uploads holds partial web uploads. It is next to Backups (same file
+// system, so finished uploads are renamed) but not published by nginx.
+func (p Paths) Uploads() string { return p.join("backups", "uploads") }
+
+// AgentBinary is the copy of vttctl that the Compose agent service runs.
+func (p Paths) AgentBinary() string { return p.join("bin", "vttctl") }
+
+// AdminHtpasswd protects the /admin web interface.
+func (p Paths) AdminHtpasswd() string { return p.join("docker", "nginx", "auth", "admin.htpasswd") }
+
+// Secrets holds short-lived files handed to admin jobs (download URLs).
+func (p Paths) Secrets() string { return p.join("secrets") }
+
 // Htpasswd protects the /backups page.
 func (p Paths) Htpasswd() string { return p.join("docker", "nginx", "auth", "backups.htpasswd") }
 
 // Dirs lists the directories vttctl creates.
 func (p Paths) Dirs() []string {
 	return []string{
-		p.Home, p.Downloads(), p.Foundry(), p.Backups(), p.NativeBackups(),
+		p.Home, p.Downloads(), p.Foundry(), p.Backups(), p.NativeBackups(), p.Uploads(), p.join("bin"),
 		p.join("docker", "nginx", "auth"),
 	}
 }

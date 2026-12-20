@@ -36,9 +36,29 @@ func (a *App) start(ctx context.Context) error {
 	if err := a.Docker.Compose(ctx, false, "up", "-d", "--remove-orphans"); err != nil {
 		return err
 	}
+	if a.nginxChanged {
+		a.Log.Infof("Restarting nginx to apply its updated configuration ...")
+		if err := a.Docker.Compose(ctx, false, "restart", docker.WebService); err != nil {
+			return err
+		}
+	}
+	if !a.Cfg.WebAdmin {
+		// Profiles hide a disabled service from Compose, so remove an agent
+		// left running from when WEB_ADMIN was true.
+		if id, _ := a.Docker.Container(ctx, docker.ProdProject, docker.AgentService); id != "" {
+			if err := a.Docker.RemoveContainer(ctx, id); err != nil {
+				a.Log.Warnf("Could not remove the backups agent: %v", err)
+			}
+		}
+	}
 	if a.Cfg.DevEnabled {
 		if err := a.Docker.Compose(ctx, true, "up", "-d", "--remove-orphans"); err != nil {
 			return err
+		}
+		if a.nginxChanged {
+			if err := a.Docker.Compose(ctx, true, "restart", docker.WebService); err != nil {
+				return err
+			}
 		}
 	}
 	a.Log.OKf("FoundryVTT %s started: %s", v, a.Cfg.PublicURL())
@@ -134,13 +154,14 @@ func (a *App) reloadCmd() *cobra.Command {
 
 func (a *App) logsCmd() *cobra.Command {
 	var follow bool
+	var tail string
 	cmd := withEnv(&cobra.Command{
 		Use:     "logs",
 		GroupID: "run",
 		Short:   "Show container logs (-f to follow)",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			args := []string{"logs"}
+			args := []string{"logs", "--tail", tail}
 			if follow {
 				args = append(args, "-f")
 			}
@@ -149,6 +170,7 @@ func (a *App) logsCmd() *cobra.Command {
 	})
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "follow the logs")
 	cmd.Flags().BoolVar(&follow, "live", false, "same as --follow")
+	cmd.Flags().StringVar(&tail, "tail", "all", "number of lines to show from the end of each log")
 	return cmd
 }
 

@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>VTTctl admin</title>
+<style>
+:root { --bg:#16181d; --panel:#20232b; --line:#323743; --text:#e6e6e6; --muted:#9aa0ab; --accent:#ff6400; --ok:#3fb950; --bad:#f85149; --warn:#d29922; }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+header { display:flex; align-items:center; gap:1em; padding:.7em 1.2em; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+header h1 { font-size:1.15em; margin:0; }
+header .sp { flex:1; }
+nav { display:flex; gap:.3em; padding:.5em 1.2em; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+nav button { background:none; border:1px solid transparent; color:var(--muted); padding:.35em .9em; border-radius:6px; cursor:pointer; font:inherit; }
+nav button.on { color:var(--text); border-color:var(--line); background:var(--panel); }
+main { padding:1em 1.2em; max-width:1200px; margin:auto; }
+section.tab { display:none; } section.tab.on { display:block; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:.8em; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:.8em 1em; }
+.card h3 { margin:.1em 0 .6em; font-size:1em; }
+.kv { display:grid; grid-template-columns:auto 1fr; gap:.2em .8em; }
+.kv dt { color:var(--muted); } .kv dd { margin:0; word-break:break-all; }
+.pill { display:inline-block; padding:.05em .6em; border-radius:99px; font-size:.85em; border:1px solid var(--line); }
+.pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); } .pill.run { color:var(--warn); border-color:var(--warn); }
+button.act, .btn { background:#2b303b; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:.35em .8em; cursor:pointer; font:inherit; }
+button.act:hover, .btn:hover { border-color:var(--accent); }
+button.danger { border-color:#6e2b28; } button.danger:hover { background:#3a1d1c; border-color:var(--bad); }
+button:disabled { opacity:.5; cursor:not-allowed; }
+.action { border-top:1px solid var(--line); padding:.55em 0; } .action:first-of-type { border-top:none; }
+.action .row { display:flex; gap:.4em; align-items:center; flex-wrap:wrap; }
+.help { color:var(--muted); font-size:.88em; margin:.15em 0 0; }
+input, select { background:#14161b; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:.3em .5em; font:inherit; }
+input[type=checkbox] { width:auto; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:.4em .5em; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--muted); font-weight:500; }
+td code { font-size:.85em; color:var(--muted); }
+pre { background:#0e1014; border:1px solid var(--line); border-radius:6px; padding:.7em; max-height:60vh; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:.85em; }
+progress { width:100%; height:1.1em; }
+#banner { display:none; padding:.5em 1.2em; background:#3a1d1c; color:#ffb4ab; }
+#banner.on { display:block; }
+.muted { color:var(--muted); }
+.err { color:var(--bad); }
+tr.sel td { background:#272b35; }
+.settings { display:grid; grid-template-columns:max-content 1fr; gap:.4em .8em; align-items:center; max-width:640px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>VTTctl admin</h1>
+  <span id="hdr-status" class="pill">…</span>
+  <span id="hdr-world" class="muted"></span>
+  <span class="sp"></span>
+  <a class="muted" href="/" target="_blank" rel="noopener">FoundryVTT</a>
+  <a class="muted" href="/backups/" target="_blank" rel="noopener">/backups</a>
+  <span id="hdr-version" class="muted"></span>
+</header>
+<div id="banner">Connection to the vttctl agent lost; retrying… (expected while nginx restarts)</div>
+<nav id="tabs">
+  <button data-tab="dash" class="on">Dashboard</button>
+  <button data-tab="actions">Actions</button>
+  <button data-tab="backups">Backups</button>
+  <button data-tab="settings">Settings</button>
+  <button data-tab="jobs">Jobs <span id="jobs-running"></span></button>
+</nav>
+<main>
+<section class="tab on" id="tab-dash">
+  <div class="grid">
+    <div class="card"><h3>FoundryVTT</h3><dl class="kv" id="dash-foundry"></dl></div>
+    <div class="card"><h3>Versions</h3><dl class="kv" id="dash-versions"></dl></div>
+    <div class="card"><h3>Containers</h3><dl class="kv" id="dash-containers"></dl></div>
+    <div class="card"><h3>Storage</h3><dl class="kv" id="dash-storage"></dl></div>
+  </div>
+  <div class="card" style="margin-top:.8em"><h3>Quick actions</h3><div class="row" id="dash-quick"></div></div>
+</section>
+
+<section class="tab" id="tab-actions"><div class="grid" id="action-groups"></div></section>
+
+<section class="tab" id="tab-backups">
+  <div class="card">
+    <h3>Upload a backup</h3>
+    <p class="help">A vttctl backup or any FoundryVTT user-data archive (.tar, .tar.gz, .tgz, .tar.bz2). Files of tens of GiB are sent in pieces; if the upload stops, choose the same file again and press Upload to resume. Uploaded files appear on /backups.</p>
+    <div class="row" style="display:flex;gap:.4em;flex-wrap:wrap;align-items:center">
+      <input type="file" id="up-file" accept=".tar,.gz,.tgz,.bz2">
+      <button class="act" id="up-start">Upload</button>
+      <button class="act" id="up-pause" disabled>Pause</button>
+      <button class="act danger" id="up-discard" disabled>Discard partial upload</button>
+    </div>
+    <progress id="up-progress" max="1" value="0"></progress>
+    <p id="up-status" class="muted"></p>
+  </div>
+  <div class="card" style="margin-top:.8em">
+    <h3>Backups</h3>
+    <div class="row" style="margin-bottom:.5em"><button class="act" id="bk-create">Create backup</button>
+      <label class="muted"><input type="checkbox" id="bk-stop"> stop FoundryVTT during the backup</label></div>
+    <table><thead><tr><th>File</th><th>Version</th><th>Date</th><th>Size</th><th>MD5</th><th></th></tr></thead><tbody id="bk-rows"></tbody></table>
+  </div>
+</section>
+
+<section class="tab" id="tab-settings">
+  <div class="card">
+    <h3>.env settings</h3>
+    <p class="help">Saved with <code>vttctl config set</code>. Restart to apply.</p>
+    <form id="settings-form" class="settings"></form>
+    <p class="row" style="margin-top:.8em"><button class="act" id="settings-save">Save</button> <button class="act" id="settings-restart">Restart now</button> <span id="settings-msg" class="muted"></span></p>
+  </div>
+</section>
+
+<section class="tab" id="tab-jobs">
+  <div class="card">
+    <h3>Jobs</h3>
+    <table><thead><tr><th>Started</th><th>Job</th><th>State</th></tr></thead><tbody id="job-rows"></tbody></table>
+  </div>
+  <div class="card" style="margin-top:.8em">
+    <h3 id="log-title">Job log</h3>
+    <pre id="log">Select a job.</pre>
+  </div>
+</section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var API = "api";
+  var state = { actions: [], overview: null, jobs: [], selected: null, maxChunk: 67108864, uploading: null };
+  function $(id) { return document.getElementById(id); }
+  function el(tag, props, kids) {
+    var e = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) {
+      if (k === "text") { e.textContent = props[k]; }
+      else if (k === "class") { e.className = props[k]; }
+      else if (k.slice(0, 2) === "on") { e.addEventListener(k.slice(2), props[k]); }
+      else { e.setAttribute(k, props[k]); }
+    });
+    (kids || []).forEach(function (c) { if (c) { e.appendChild(typeof c === "string" ? document.createTextNode(c) : c); } });
+    return e;
+  }
+  function human(n) {
+    if (n === undefined || n === null) { return ""; }
+    var u = ["B", "KiB", "MiB", "GiB", "TiB"], i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return n.toFixed(i ? 1 : 0) + " " + u[i];
+  }
+  function duration(s) {
+    if (!isFinite(s)) { return "?"; }
+    s = Math.round(s);
+    var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+    return (h ? h + "h " : "") + (h || m ? m + "m " : "") + (s % 60) + "s";
+  }
+  function api(method, path, body) {
+    var opts = { method: method, credentials: "same-origin", headers: { "X-Requested-With": "vttctl" } };
+    if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
+    return fetch(API + path, opts).then(function (r) {
+      $("banner").className = "";
+      return r.json().catch(function () { return {}; }).then(function (j) { j.httpStatus = r.status; return j; });
+    }, function (e) { $("banner").className = "on"; throw e; });
+  }
+  function kv(dl, pairs) {
+    dl.textContent = "";
+    pairs.forEach(function (p) { dl.appendChild(el("dt", { text: p[0] })); dl.appendChild(el("dd", { text: p[1] === undefined || p[1] === null || p[1] === "" ? "—" : String(p[1]) })); });
+  }
+
+  // Tabs.
+  document.querySelectorAll("#tabs button").forEach(function (b) {
+    b.addEventListener("click", function () { showTab(b.getAttribute("data-tab")); });
+  });
+  function showTab(name) {
+    document.querySelectorAll("#tabs button").forEach(function (b) { b.className = b.getAttribute("data-tab") === name ? "on" : ""; });
+    document.querySelectorAll("section.tab").forEach(function (s) { s.className = "tab" + (s.id === "tab-" + name ? " on" : ""); });
+  }
+
+  // Jobs.
+  function findAction(id) { for (var i = 0; i < state.actions.length; i++) { if (state.actions[i].id === id) { return state.actions[i]; } } return null; }
+  function confirmWord(a, params) {
+    if (!a.danger) { return ""; }
+    return params.file || params.version || a.id;
+  }
+  function run(id, params) {
+    var a = findAction(id);
+    if (!a) { alert("Unknown action " + id); return Promise.resolve(null); }
+    params = params || {};
+    if (a.warning && !a.danger && !window.confirm(a.title + ": " + a.warning + "\n\nContinue?")) { return Promise.resolve(null); }
+    var confirm = "", word = confirmWord(a, params);
+    if (word) {
+      var typed = window.prompt(a.title + (a.warning ? "\n\n" + a.warning : "") + "\n\nType " + word + " to confirm:");
+      if (typed === null) { return Promise.resolve(null); }
+      confirm = typed.trim();
+    }
+    return api("POST", "/jobs", { action: id, params: params, confirm: confirm }).then(function (j) {
+      if (j.httpStatus !== 202) { alert(a.title + " not started: " + j.error); return null; }
+      state.selected = j.job.id;
+      showTab("jobs"); refreshJobs();
+      return j.job;
+    });
+  }
+  function refreshJobs() {
+    return api("GET", "/jobs").then(function (j) {
+      state.jobs = j.jobs || [];
+      var body = $("job-rows"); body.textContent = "";
+      var running = 0;
+      state.jobs.forEach(function (job) {
+        if (job.state === "running") { running++; }
+        var cls = job.state === "done" ? "ok" : job.state === "failed" ? "bad" : "run";
+        var tr = el("tr", { class: job.id === state.selected ? "sel" : "", onclick: function () { state.selected = job.id; refreshJobs(); } }, [
+          el("td", { text: new Date(job.created).toLocaleString() }),
+          el("td", { text: job.title }),
+          el("td", {}, [el("span", { class: "pill " + cls, text: job.state + (job.state === "failed" ? " (" + job.exitCode + ")" : "") })])
+        ]);
+        tr.style.cursor = "pointer";
+        body.appendChild(tr);
+      });
+      if (!state.jobs.length) { body.appendChild(el("tr", {}, [el("td", { colspan: "3", class: "muted", text: "No jobs yet." })])); }
+      $("jobs-running").textContent = running ? "(" + running + " running)" : "";
+      if (state.selected) { return refreshLog(); }
+    }).catch(function () {});
+  }
+  function refreshLog() {
+    return api("GET", "/jobs/" + encodeURIComponent(state.selected)).then(function (j) {
+      if (j.httpStatus !== 200) { return; }
+      $("log-title").textContent = j.job.title + " — " + j.job.state;
+      var pre = $("log"), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
+      pre.textContent = j.log || "(no output yet)";
+      if (atBottom) { pre.scrollTop = pre.scrollHeight; }
+    });
+  }
+  function jobsRunning() { return state.jobs.some(function (j) { return j.state === "running"; }); }
+
+  // Dashboard.
+  function refreshOverview() {
+    return api("GET", "/overview").then(function (o) {
+      state.overview = o;
+      var st = o.status || {};
+      var running = st.running === "ok";
+      $("hdr-status").textContent = running ? "running " + (st.version || "") : "not running";
+      $("hdr-status").className = "pill " + (running ? "ok" : "bad");
+      $("hdr-world").textContent = st.active ? "world: " + st.world + " (" + st.system + " " + st.systemVersion + ")" : (running ? "no world active" : "");
+      $("hdr-version").textContent = "vttctl " + (o.vttctl || "");
+      kv($("dash-foundry"), [["Status", running ? "running" : "not running (" + (st.http || "no answer") + ")"], ["Version", st.version], ["World", st.active ? st.world : "none"], ["System", st.system ? st.system + " " + st.systemVersion : ""], ["URL", o.publicURL]]);
+      var v = o.versions || {};
+      kv($("dash-versions"), [["Default", o.defaultVersion], ["Images", (v.images || []).join(", ")], ["Extracted", (v.extracted || []).join(", ")], ["Downloaded", (v.downloaded || []).join(", ")]]);
+      kv($("dash-containers"), (o.containers || []).map(function (c) { return [c.service, c.status]; }).concat((o.containers || []).length ? [] : [["—", "no containers"]]));
+      kv($("dash-storage"), [["Free", human(o.disk && o.disk.free)], ["Backups", (o.backups || []).length + " (" + human((o.backups || []).reduce(function (a, b) { return a + b.size; }, 0)) + ")"], ["Home", o.home]]);
+      renderBackups(o);
+      renderSettings(o);
+      fillLists(o);
+    }).catch(function () {});
+  }
+  function fillLists(o) {
+    var dl = $("versions-list");
+    if (!dl) { dl = el("datalist", { id: "versions-list" }); document.body.appendChild(dl); }
+    dl.textContent = "";
+    var v = o.versions || {}, seen = {};
+    [].concat(v.images || [], v.extracted || [], v.downloaded || []).forEach(function (x) { if (!seen[x]) { seen[x] = 1; dl.appendChild(el("option", { value: x })); } });
+    document.querySelectorAll("select[data-kind=backup]").forEach(function (sel) {
+      var cur = sel.value; sel.textContent = "";
+      (o.backups || []).forEach(function (b) { sel.appendChild(el("option", { value: b.name, text: b.name })); });
+      if (cur) { sel.value = cur; }
+    });
+  }
+
+  // Actions tab.
+  function renderActions() {
+    var groups = {}, order = [];
+    state.actions.forEach(function (a) { if (!groups[a.group]) { groups[a.group] = []; order.push(a.group); } groups[a.group].push(a); });
+    var root = $("action-groups"); root.textContent = "";
+    order.forEach(function (g) {
+      if (g === "Settings") { return; }
+      var card = el("div", { class: "card" }, [el("h3", { text: g })]);
+      groups[g].forEach(function (a) {
+        var inputs = {};
+        var row = el("div", { class: "row" });
+        (a.params || []).forEach(function (p) {
+          var inp;
+          if (p.kind === "bool") { inp = el("input", { type: "checkbox" }); row.appendChild(el("label", { class: "muted" }, [inp, " " + p.label])); }
+          else if (p.kind === "backup") { inp = el("select", { "data-kind": "backup" }); row.appendChild(inp); }
+          else {
+            inp = el("input", { placeholder: p.label, autocomplete: "off" });
+            if (p.kind === "version") { inp.setAttribute("list", "versions-list"); inp.size = 9; }
+            if (p.kind === "int") { inp.type = "number"; inp.value = p.default || ""; inp.style.width = "6em"; }
+            if (p.kind === "url") { inp.type = "password"; inp.size = 40; }
+            row.appendChild(inp);
+          }
+          inputs[p.name] = inp;
+        });
+        var btn = el("button", { class: "act" + (a.danger ? " danger" : ""), text: a.title, onclick: function () {
+          var params = {};
+          Object.keys(inputs).forEach(function (k) { var i = inputs[k]; var v = i.type === "checkbox" ? String(i.checked) : i.value; if (v !== "" && v !== "false") { params[k] = v; } });
+          run(a.id, params).then(function (job) { if (job && inputs.url) { inputs.url.value = ""; } });
+        } });
+        row.insertBefore(btn, row.firstChild);
+        card.appendChild(el("div", { class: "action" }, [row, a.help ? el("p", { class: "help", text: a.help }) : null]));
+      });
+      root.appendChild(card);
+    });
+    var quick = $("dash-quick"); quick.textContent = "";
+    ["start", "restart", "reload", "backup", "stop"].forEach(function (id) {
+      var a = findAction(id);
+      if (a) { quick.appendChild(el("button", { class: "act" + (a.danger ? " danger" : ""), text: a.title, onclick: function () { run(id, {}); } })); quick.appendChild(document.createTextNode(" ")); }
+    });
+    if (state.overview) { fillLists(state.overview); }
+  }
+
+  // Backups tab.
+  function renderBackups(o) {
+    var body = $("bk-rows"); body.textContent = "";
+    (o.backups || []).forEach(function (b) {
+      var actions = el("td");
+      actions.appendChild(el("button", { class: "act danger", text: "Restore", onclick: function () { run("restore", { file: b.name }); } }));
+      if (o.devEnabled) { actions.appendChild(el("button", { class: "act danger", text: "To dev", onclick: function () { run("restoredev", { file: b.name }); } })); }
+      actions.appendChild(el("button", { class: "act danger", text: "Delete", onclick: function () { run("backup-delete", { file: b.name }); } }));
+      body.appendChild(el("tr", {}, [
+        el("td", {}, [el("a", { href: "/backups/" + encodeURIComponent(b.name), text: b.name })]),
+        el("td", { text: b.version || "—" }), el("td", { text: b.date || "—" }), el("td", { text: human(b.size) }),
+        el("td", {}, [el("code", { text: b.md5 || "" })]), actions
+      ]));
+    });
+    if (!(o.backups || []).length) { body.appendChild(el("tr", {}, [el("td", { colspan: "6", class: "muted", text: "No backups yet." })])); }
+  }
+  $("bk-create").addEventListener("click", function () { run("backup", $("bk-stop").checked ? { stop: "true" } : {}); });
+
+  // Settings tab.
+  var settingsShown = false;
+  function renderSettings(o) {
+    if (settingsShown || !o.settings) { return; }
+    settingsShown = true;
+    var form = $("settings-form"); form.textContent = "";
+    (o.settingsKeys || Object.keys(o.settings)).forEach(function (k) {
+      var v = o.settings[k], inp;
+      if (v === "true" || v === "false") { inp = el("select", { name: k }, [el("option", { value: "true", text: "true" }), el("option", { value: "false", text: "false" })]); inp.value = v; }
+      else { inp = el("input", { name: k, value: v, autocomplete: "off" }); }
+      inp.setAttribute("data-orig", v);
+      form.appendChild(el("label", { text: k, for: "set-" + k })); inp.id = "set-" + k; form.appendChild(inp);
+    });
+  }
+  $("settings-save").addEventListener("click", function () {
+    var params = {};
+    document.querySelectorAll("#settings-form [name]").forEach(function (i) { if (i.value !== i.getAttribute("data-orig")) { params[i.name] = i.value; } });
+    if (!Object.keys(params).length) { $("settings-msg").textContent = "Nothing changed."; return; }
+    run("config-set", params).then(function (job) {
+      if (job) { $("settings-msg").textContent = "Saving… restart to apply."; document.querySelectorAll("#settings-form [name]").forEach(function (i) { i.setAttribute("data-orig", i.value); }); }
+    });
+  });
+  $("settings-restart").addEventListener("click", function () { run("restart", {}); });
+
+  // Uploads (resumable, chunked).
+  var up = { xhr: null, paused: false };
+  function upStatus(t, bad) { $("up-status").textContent = t; $("up-status").className = bad ? "err" : "muted"; }
+  function uploadPath(f) { return API + "/uploads/" + encodeURIComponent(f.name); }
+  $("up-file").addEventListener("change", function () {
+    var f = this.files[0]; $("up-discard").disabled = !f;
+    if (!f) { return; }
+    api("GET", "/uploads/" + encodeURIComponent(f.name)).then(function (s) {
+      if (s.httpStatus !== 200) { upStatus(s.error, true); return; }
+      if (s.exists) { upStatus(f.name + " already exists on the server; rename the file to upload it again.", true); return; }
+      upStatus(s.size > 0 ? "A partial upload of " + human(s.size) + " exists; Upload resumes it." : f.name + ": " + human(f.size));
+    });
+  });
+  $("up-pause").addEventListener("click", function () { up.paused = true; if (up.xhr) { up.xhr.abort(); } });
+  $("up-discard").addEventListener("click", function () {
+    var f = $("up-file").files[0];
+    if (!f || !window.confirm("Discard the partial upload of " + f.name + "?")) { return; }
+    api("DELETE", "/uploads/" + encodeURIComponent(f.name)).then(function () { $("up-progress").value = 0; upStatus("Partial upload discarded."); });
+  });
+  $("up-start").addEventListener("click", function () {
+    var f = $("up-file").files[0];
+    if (!f) { upStatus("Choose a file first.", true); return; }
+    upload(f);
+  });
+  function upload(file) {
+    var chunk = Math.min(state.maxChunk, 67108864), started = Date.now(), startOffset = null, retries = 0;
+    up.paused = false;
+    $("up-start").disabled = true; $("up-pause").disabled = false; $("up-discard").disabled = true;
+    $("up-progress").max = file.size;
+    state.uploading = file.name;
+    function progress(sent) {
+      $("up-progress").value = sent;
+      var rate = (sent - startOffset) / Math.max((Date.now() - started) / 1000, 0.001);
+      upStatus("Uploading " + file.name + ": " + human(sent) + " of " + human(file.size) + " (" + (100 * sent / file.size).toFixed(1) + "%), " + human(rate) + "/s, " + duration((file.size - sent) / rate) + " left");
+    }
+    function finish(t, bad) {
+      up.xhr = null; state.uploading = null;
+      $("up-start").disabled = false; $("up-pause").disabled = true; $("up-discard").disabled = false;
+      upStatus(t, bad);
+    }
+    function next(offset) {
+      if (startOffset === null) { startOffset = offset; }
+      if (up.paused) { finish("Paused at " + human(offset) + ". Choose the same file and press Upload to resume."); return; }
+      if (offset >= file.size) {
+        upStatus("Checking " + file.name + "…");
+        api("POST", "/uploads/" + encodeURIComponent(file.name) + "/complete?total=" + file.size).then(function (j) {
+          if (j.httpStatus !== 200) { finish("Upload failed: " + j.error, true); return; }
+          finish("Uploaded " + file.name + " (" + human(j.size) + ", md5 " + j.md5 + "). It is listed on /backups.");
+          $("up-progress").value = file.size;
+          refreshOverview();
+        });
+        return;
+      }
+      var xhr = up.xhr = new XMLHttpRequest();
+      xhr.open("PUT", uploadPath(file) + "?offset=" + offset + "&total=" + file.size);
+      xhr.setRequestHeader("X-Requested-With", "vttctl");
+      xhr.upload.onprogress = function (e) { progress(offset + e.loaded); };
+      xhr.onload = function () {
+        var j = {}; try { j = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
+        var code = xhr.status;
+        if (code === 200) { retries = 0; next(j.size); return; }
+        if (code === 409 && typeof j.size === "number") { next(j.size); return; }
+        if (code >= 500 && code !== 507 && retries < 8) { retry(offset, j.error || ("HTTP " + code)); return; }
+        finish("Upload stopped: " + (j.error || ("HTTP " + code)) + ". Press Upload to resume.", true);
+      };
+      xhr.onerror = function () { if (retries < 8) { retry(offset, "network error"); } else { finish("Upload stopped (network). Press Upload to resume.", true); } };
+      xhr.onabort = function () { finish("Paused at " + human(offset) + ". Choose the same file and press Upload to resume."); };
+      xhr.send(file.slice(offset, Math.min(offset + chunk, file.size)));
+    }
+    function retry(offset, why) {
+      if (up.paused) { return; }
+      retries++;
+      upStatus("Connection problem (" + why + "); retrying in " + 2 * retries + "s…", true);
+      setTimeout(function () {
+        // Ask the server where to continue: the failed chunk may have been stored.
+        api("GET", "/uploads/" + encodeURIComponent(file.name)).then(function (s) { next(typeof s.size === "number" ? s.size : offset); }, function () { next(offset); });
+      }, 2000 * retries);
+    }
+    api("GET", "/uploads/" + encodeURIComponent(file.name)).then(function (s) {
+      if (s.httpStatus !== 200) { finish("Cannot upload: " + s.error, true); return; }
+      if (s.exists) { finish(file.name + " already exists on the server; rename the file to upload it again.", true); return; }
+      if (s.size > file.size) { finish("The partial upload on the server is larger than this file; discard it first.", true); return; }
+      if (s.size > 0) { upStatus("Resuming at " + human(s.size) + "…"); }
+      next(s.size);
+    }, function () { finish("Cannot reach the agent.", true); });
+  }
+  window.addEventListener("beforeunload", function (e) { if (up.xhr) { e.preventDefault(); e.returnValue = ""; } });
+
+  // Start.
+  api("GET", "/actions").then(function (j) {
+    state.actions = j.actions || [];
+    state.maxChunk = j.maxChunk || state.maxChunk;
+    renderActions();
+  });
+  refreshOverview(); refreshJobs();
+  (function loop() {
+    setTimeout(function () {
+      var p = jobsRunning() ? refreshJobs() : Promise.resolve();
+      Promise.resolve(p).then(loop, loop);
+    }, 2000);
+  })();
+  setInterval(function () { if (!jobsRunning()) { refreshJobs(); } refreshOverview(); }, 10000);
+  window.vttctlAdmin = { state: state, run: run, refreshJobs: refreshJobs, refreshOverview: refreshOverview };
+})();
+</script>
+</body>
+</html>
