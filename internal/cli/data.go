@@ -12,9 +12,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/llozanos81/vttctl/internal/backup"
-	"github.com/llozanos81/vttctl/internal/config"
 	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/foundry"
+	"github.com/llozanos81/vttctl/internal/logx"
 	"github.com/llozanos81/vttctl/internal/prompt"
 )
 
@@ -182,53 +182,7 @@ func (a *App) backupListCmd() *cobra.Command {
 }
 
 func (a *App) backupPasswordCmd() *cobra.Command {
-	var user string
-	var generate bool
-	cmd := &cobra.Command{
-		Use:   "password",
-		Short: "Set the login for the /backups page",
-		Long: `Set the user and password nginx asks for on the /backups page. The
-password is stored as a SHA-512 crypt hash in
-~/.vttctl/docker/nginx/auth/backups.htpasswd and applies immediately.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			var pw string
-			var err error
-			if generate {
-				pw, err = backup.RandomString(20, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
-				if err != nil {
-					return err
-				}
-			} else {
-				pw, err = a.Prompt.Password("New password")
-				if err != nil {
-					return err
-				}
-				again, err := a.Prompt.Password("Repeat password")
-				if err != nil {
-					return err
-				}
-				if pw != again {
-					return errors.New("passwords do not match")
-				}
-			}
-			line, err := backup.HtpasswdLine(user, pw)
-			if err != nil {
-				return err
-			}
-			if err := config.WriteFileAtomic(a.Paths.Htpasswd(), []byte(line), 0o644); err != nil {
-				return err
-			}
-			if generate {
-				a.Log.Warnf("Backups page login: user %s, password %s", user, pw)
-			}
-			a.Log.OKf("Backups page login updated for user %s.", user)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&user, "user", "admin", "user name")
-	cmd.Flags().BoolVar(&generate, "generate", false, "generate a random password and print it")
-	return cmd
+	return a.passwordCmd(a.backupsLogin, "Set or reset the login for the /backups page")
 }
 
 func (a *App) restoreCmd() *cobra.Command {
@@ -331,12 +285,22 @@ func (a *App) pickBackup(arg string) (string, error) {
 }
 
 func (a *App) restoreInto(ctx context.Context, archive string, dev bool) error {
-	volume, project := docker.Volume, docker.ProdProject
+	volume := docker.Volume
 	if dev {
-		volume, project = docker.DevVolume, docker.DevProject
+		volume = docker.DevVolume
 	}
 	if err := confirmOrCancel(a.Prompt, fmt.Sprintf("Restore %s into volume %s? Files with the same names are overwritten.", filepath.Base(archive), volume)); err != nil {
 		return err
+	}
+	return a.restoreArchive(ctx, archive, dev, a.Log)
+}
+
+// restoreArchive restores without asking; the web agent calls it after the
+// user typed the file name on the /backups page.
+func (a *App) restoreArchive(ctx context.Context, archive string, dev bool, log *logx.Logger) error {
+	volume, project := docker.Volume, docker.ProdProject
+	if dev {
+		volume, project = docker.DevVolume, docker.DevProject
 	}
 	if _, err := backup.DetectStrip(archive); err != nil {
 		return err
@@ -346,21 +310,23 @@ func (a *App) restoreInto(ctx context.Context, archive string, dev bool) error {
 	}
 	id, _ := a.Docker.Container(ctx, project, docker.AppService)
 	if id != "" {
-		a.Log.Infof("Stopping FoundryVTT during the restore ...")
+		log.Infof("Stopping FoundryVTT during the restore ...")
 		if err := a.Docker.Compose(ctx, dev, "stop", docker.AppService); err != nil {
 			return err
 		}
 	}
-	a.Log.Infof("Restoring %s ...", filepath.Base(archive))
+	log.Infof("Restoring %s ...", filepath.Base(archive))
 	err := backup.Restore(ctx, a.Docker, archive, volume, a.Cfg.FoundryUID, a.Cfg.FoundryGID)
 	if id != "" {
 		if serr := a.Docker.Compose(context.WithoutCancel(ctx), dev, "start", docker.AppService); serr != nil {
-			a.Log.Errorf("Could not start FoundryVTT again: %v", serr)
+			log.Errorf("Could not start FoundryVTT again: %v", serr)
+		} else {
+			log.Infof("FoundryVTT is starting again.")
 		}
 	}
 	if err != nil {
 		return err
 	}
-	a.Log.OKf("Restored %s into %s.", filepath.Base(archive), volume)
+	log.OKf("Restored %s into %s.", filepath.Base(archive), volume)
 	return nil
 }

@@ -25,7 +25,8 @@ import (
 )
 
 func (a *App) downloadCmd() *cobra.Command {
-	return withEnv(&cobra.Command{
+	var urlFile string
+	cmd := withEnv(&cobra.Command{
 		Use:     "download <timed-url>",
 		GroupID: "release",
 		Short:   "Download and extract a FoundryVTT release",
@@ -33,13 +34,39 @@ func (a *App) downloadCmd() *cobra.Command {
 
 On foundryvtt.com open "Purchased Licenses", choose the Linux or Node.js
 build and copy the timed URL. Quote it: it contains '&'.`,
-		Example: `  vttctl download "https://foundryvtt.com/releases/download?build=346&platform=node&response_type=..."`,
-		Args:    cobra.ExactArgs(1),
+		Example: `  vttctl download "https://foundryvtt.com/releases/download?build=346&platform=node&response_type=..."
+  vttctl download --url-file /path/to/url.txt   # the file is deleted after reading`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, err := a.download(cmd.Context(), args[0])
+			raw, err := downloadURL(args, urlFile)
+			if err != nil {
+				return err
+			}
+			_, err = a.download(cmd.Context(), raw)
 			return err
 		},
 	})
+	cmd.Flags().StringVar(&urlFile, "url-file", "", "read the timed URL from this file and delete it (keeps the token out of process lists)")
+	return cmd
+}
+
+// downloadURL takes the URL from the argument or, with --url-file, from a
+// file that is removed once read.
+func downloadURL(args []string, urlFile string) (string, error) {
+	switch {
+	case len(args) == 1 && urlFile != "":
+		return "", errors.New("pass the URL as an argument or with --url-file, not both")
+	case len(args) == 1:
+		return args[0], nil
+	case urlFile != "":
+		b, err := os.ReadFile(urlFile)
+		_ = os.Remove(urlFile)
+		if err != nil {
+			return "", fmt.Errorf("read --url-file: %w", err)
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	return "", errors.New("missing the timed URL")
 }
 
 // download fetches a release, stores it in downloads/ and extracts it.

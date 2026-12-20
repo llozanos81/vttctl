@@ -419,3 +419,190 @@ func TestTerminalCommandsRefuseWithoutTTY(t *testing.T) {
 		}
 	}
 }
+
+func TestStartManagesWebAgent(t *testing.T) {
+	h := newHarness(t)
+	self := filepath.Join(t.TempDir(), "vttctl-bin")
+	if err := os.WriteFile(self, []byte("binary-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.app.Executable = func() (string, error) { return self, nil }
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	if err := h.run("start"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	if b, err := os.ReadFile(filepath.Join(h.home, "bin", "vttctl")); err != nil || string(b) != "binary-v1" {
+		t.Fatalf("agent binary = %q, %v", b, err)
+	}
+	up := h.mustFind(t, "docker compose -p foundryvtt_prod")
+	env := strings.Join(up.Cmd.Env, "\n")
+	for _, kv := range []string{"COMPOSE_PROFILES=agent", "VTTCTL_HOME=" + h.home, "DOCKER_SOCKET="} {
+		if !strings.Contains(env, kv) {
+			t.Errorf("compose env misses %q", kv)
+		}
+	}
+
+	countRestarts := func() int {
+		n := 0
+		for _, c := range h.fake.Commands() {
+			if strings.HasSuffix(c, " restart web") {
+				n++
+			}
+		}
+		return n
+	}
+	if countRestarts() != 1 {
+		t.Errorf("first start should restart nginx once for the new config: %q", h.fake.Commands())
+	}
+	if err := h.run("start"); err != nil {
+		t.Fatal(err)
+	}
+	if countRestarts() != 1 {
+		t.Errorf("unchanged config restarted nginx again")
+	}
+
+	// Disabled: no profile, no binary update, and a leftover agent is removed.
+	h2 := newHarness(t)
+	h2.app.Executable = h.app.Executable
+	h2.writeEnv(t, "DEFAULT_VER=13.346\nWEB_ADMIN=false\n")
+	h2.fake.On("docker ps --filter label=com.docker.compose.project=foundryvtt_prod --filter label=com.docker.compose.service=agent", execx.Response{Stdout: "agent123\n"})
+	if err := h2.run("start"); err != nil {
+		t.Fatalf("%v\n%s", err, h2.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(h2.home, "bin", "vttctl")); err == nil {
+		t.Error("agent binary installed although WEB_ADMIN=false")
+	}
+	if up := h2.mustFind(t, "docker compose -p foundryvtt_prod"); !strings.Contains(strings.Join(up.Cmd.Env, "\n"), "COMPOSE_PROFILES=\n") &&
+		!strings.HasSuffix(strings.Join(up.Cmd.Env, "\n"), "COMPOSE_PROFILES=") {
+		t.Errorf("profile still enabled: %v", up.Cmd.Env)
+	}
+	h2.mustFind(t, "docker rm -f agent123")
+}
+
+func TestAdminPasswordSetAndReset(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(h.home, "docker", "nginx", "auth", "admin.htpasswd")
+	if err := h.run("admin", "password", "--reset"); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(first), "admin:$6$") || !strings.Contains(h.stderr.String(), "Admin interface login: user admin, password ") {
+		t.Fatalf("reset: %q\n%s", first, h.stderr)
+	}
+	h.app.Stdin = strings.NewReader("correct horse battery\n")
+	if err := h.run("admin", "password", "--stdin", "--user", "gm"); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(second), "gm:$6$") || string(second) == string(first) {
+		t.Errorf("stdin password not stored: %q", second)
+	}
+	h.app.Stdin = strings.NewReader("short\n")
+	if err := h.run("admin", "password", "--stdin"); err == nil {
+		t.Error("short password accepted")
+	}
+	if err := h.run("admin", "password", "--stdin", "--generate"); err == nil {
+		t.Error("--stdin with --generate accepted")
+	}
+	// Without a terminal and without flags it refuses instead of blocking.
+	h.app.Stdin = strings.NewReader("")
+	if err := h.run("admin", "password"); err == nil {
+		t.Error("interactive prompt without a TTY")
+	}
+	// The backups login is separate.
+	if _, err := os.Stat(filepath.Join(h.home, "docker", "nginx", "auth", "backups.htpasswd")); err == nil {
+		t.Error("admin password touched the backups login")
+	}
+}
+
+func TestValidateCreatesAdminLogin(t *testing.T) {
+	h := newHarness(t)
+	h.fake.On("docker version", execx.Response{Stdout: "29.4.2\n"})
+	h.fake.On("docker compose version", execx.Response{Stdout: "5.1.3\n"})
+	if err := h.run("validate"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	if !strings.Contains(h.stderr.String(), "Admin interface login created: user admin, password ") {
+		t.Errorf("admin password not shown:\n%s", h.stderr)
+	}
+	h2 := newHarness(t)
+	h2.writeEnv(t, "WEB_ADMIN=false\n")
+	h2.fake.On("docker version", execx.Response{Stdout: "29.4.2\n"})
+	h2.fake.On("docker compose version", execx.Response{Stdout: "5.1.3\n"})
+	if err := h2.run("validate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(h2.home, "docker", "nginx", "auth", "admin.htpasswd")); err == nil {
+		t.Error("admin login created with WEB_ADMIN=false")
+	}
+}
+
+func TestConfigShowAndSet(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "# my comment\nHOSTNAME=vtt\nDEFAULT_VER=13.346\n")
+	if err := h.run("config", "set", "domain=example.com", "PUBLIC_PROD_PORT=443", "SSL_ENABLED=true"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	b, _ := os.ReadFile(filepath.Join(h.home, ".env"))
+	for _, want := range []string{"# my comment", "HOSTNAME=vtt", "DOMAIN=example.com", "PUBLIC_PROD_PORT=443", "SSL_ENABLED=true"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf(".env misses %q:\n%s", want, b)
+		}
+	}
+	before := string(b)
+	for _, bad := range [][]string{{"NGINX_PROD_PORT=99999"}, {"NOPE=1"}, {"HOSTNAME"}, {"DOMAIN=ok", "FOUNDRY_UID=1"}} {
+		if err := h.run(append([]string{"config", "set"}, bad...)...); err == nil {
+			t.Errorf("config set %v accepted", bad)
+		}
+	}
+	if after, _ := os.ReadFile(filepath.Join(h.home, ".env")); string(after) != before {
+		t.Errorf("invalid config set changed .env:\n%s", after)
+	}
+	h.stdout.Reset()
+	if err := h.run("config"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"DOMAIN=example.com\n", "WEB_ADMIN=true\n", "DEFAULT_VER=13.346\n"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("config output misses %q:\n%s", want, h.stdout)
+		}
+	}
+}
+
+func TestDownloadURLFileAndLogsTail(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "")
+	zipData := releaseZip(t)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("verify") != "SECRET-TOKEN" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write(zipData)
+	}))
+	defer srv.Close()
+	h.app.HTTP = srv.Client()
+	urlFile := filepath.Join(t.TempDir(), "job.url")
+	if err := os.WriteFile(urlFile, []byte(srv.URL+"/releases/download?verify=SECRET-TOKEN\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run("download", "--url-file", urlFile); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	if _, err := os.Stat(urlFile); err == nil {
+		t.Error("--url-file was not deleted")
+	}
+	if strings.Contains(h.stderr.String(), "SECRET-TOKEN") {
+		t.Error("token logged")
+	}
+	if err := h.run("download", "--url-file", urlFile, "https://x"); err == nil {
+		t.Error("URL and --url-file together accepted")
+	}
+	if err := h.run("download"); err == nil {
+		t.Error("download without URL accepted")
+	}
+	if err := h.run("logs", "--tail", "50"); err != nil {
+		t.Fatal(err)
+	}
+	h.mustFind(t, "docker compose -p foundryvtt_prod -f "+filepath.Join(h.home, "docker", "docker-compose.yml")+" logs --tail 50")
+}
