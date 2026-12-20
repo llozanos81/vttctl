@@ -297,6 +297,7 @@ func TestJobsBuildCLIArguments(t *testing.T) {
 		{"upgrade", map[string]string{"version": "13.351"}, "", []string{"upgrade", "13.351"}},
 		{"backup", map[string]string{"stop": "true"}, "", []string{"backup", "--stop"}},
 		{"restore", map[string]string{"file": backupName}, backupName, []string{"restore", backupName}},
+		{"restore", map[string]string{"file": backupName, "to": "13.351", "backup_first": "true"}, backupName, []string{"restore", backupName, "--to", "13.351", "--backup-first"}},
 		{"cleanup", map[string]string{"version": "11.315"}, "11.315", []string{"cleanup", "11.315"}},
 		{"clean-all", nil, "clean-all", []string{"clean", "--all"}},
 		{"config-set", map[string]string{"HOSTNAME": "vtt", "DOMAIN": "example.com"}, "", []string{"config", "set", "DOMAIN=example.com", "HOSTNAME=vtt"}},
@@ -320,6 +321,10 @@ func TestJobsBuildCLIArguments(t *testing.T) {
 
 func TestJobValidation(t *testing.T) {
 	f := newFixture(t)
+	backupName := "ok.tar"
+	if err := os.WriteFile(filepath.Join(f.srv.Dir, backupName), userDataTar(t, 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		action  string
 		params  map[string]string
@@ -330,6 +335,7 @@ func TestJobValidation(t *testing.T) {
 		{"build", map[string]string{"version": "13.351", "extra": "--privileged"}, ""}, // unknown param
 		{"build", nil, ""}, // missing param
 		{"restore", map[string]string{"file": "missing.tar"}, "missing.tar"}, // file not found
+		{"restore", map[string]string{"file": backupName, "to": "13.351; rm -rf /"}, backupName},
 		{"restore", map[string]string{"file": "../etc/passwd.tar"}, "../etc/passwd.tar"},
 		{"clean-all", nil, "yes"},                                     // wrong confirmation
 		{"cleanup", map[string]string{"version": "11.315"}, ""},       // missing confirmation

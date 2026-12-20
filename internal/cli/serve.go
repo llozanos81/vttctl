@@ -86,6 +86,13 @@ type backupView struct {
 	Date    string `json:"date"`
 	Size    int64  `json:"size"`
 	MD5     string `json:"md5"`
+	// Worlds is nil when the archive has no manifest yet: vttctl reads it
+	// when restoring.
+	Worlds []backup.World `json:"worlds"`
+	// Targets are the installed versions that can run this backup;
+	// Blocked explains why the others cannot.
+	Targets []string `json:"targets"`
+	Blocked []string `json:"blocked"`
 }
 
 type containerView struct {
@@ -129,7 +136,14 @@ func (a *App) overview(ctx context.Context) (any, error) {
 	if files, err := backup.List(a.Paths.Backups()); err == nil {
 		for i := len(files) - 1; i >= 0; i-- {
 			f := files[i]
-			backups = append(backups, backupView{f.Name, f.Version, backup.FormatDate(f.Date), f.Size, f.MD5})
+			v := backupView{Name: f.Name, Version: f.Version, Date: backup.FormatDate(f.Date), Size: f.Size, MD5: f.MD5}
+			m := backup.Manifest{FoundryVersion: f.Version}
+			if f.Manifest != nil {
+				m = *f.Manifest
+				v.Worlds = m.Worlds
+			}
+			v.Targets, v.Blocked = a.restoreTargets(ctx, m)
+			backups = append(backups, v)
 		}
 	}
 	out["backups"] = backups

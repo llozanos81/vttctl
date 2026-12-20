@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/execx"
 	"github.com/llozanos81/vttctl/internal/prompt"
 )
@@ -219,6 +220,8 @@ func tarBytes(t *testing.T, names ...string) string {
 func TestBackupThenRestore(t *testing.T) {
 	h := newHarness(t)
 	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	h.run("validate") // writes foundryvtt.json
+	h.fake.On("docker run --rm -v foundryvtt_UserData:/source:ro "+docker.BusyboxImage+" find", execx.Response{Stdout: `{"id":"w","coreVersion":"12.343"}`})
 	h.fake.On("docker run --rm -v foundryvtt_UserData:/source:ro", execx.Response{Stdout: tarBytes(t, "source/Data/worlds/x.db")})
 	if err := h.run("backup"); err != nil {
 		t.Fatalf("%v\n%s", err, h.stderr)
@@ -238,13 +241,57 @@ func TestBackupThenRestore(t *testing.T) {
 	}
 	var got []string
 	for _, c := range h.fake.Commands()[before:] {
-		if strings.Contains(c, " stop app") || strings.Contains(c, " start app") || strings.Contains(c, "tar -xf") || strings.Contains(c, "chown") {
+		if strings.Contains(c, " stop app") || strings.Contains(c, " start app") || strings.Contains(c, "tar -xf") || strings.Contains(c, "chown") || strings.Contains(c, " mv ") {
 			got = append(got, c[strings.LastIndex(c, " -f ")+1:])
 		}
 	}
-	if len(got) != 4 || !strings.HasSuffix(got[0], "stop app") || !strings.Contains(got[1], "--strip-components=1") ||
+	if len(got) != 4 || !strings.HasSuffix(got[0], "stop app") || !strings.Contains(got[1], "tar -xf - -C /source") ||
 		!strings.Contains(got[2], "chown -R 3000:3000 /source") || !strings.HasSuffix(got[3], "start app") {
 		t.Errorf("restore sequence:\n%s", strings.Join(got, "\n"))
+	}
+	if !strings.Contains(h.stderr.String(), "world w ") {
+		t.Errorf("worlds not reported:\n%s", h.stderr)
+	}
+
+	// The backup's manifest records the worlds; restoring into an older
+	// version is refused, and so is a version that cannot migrate them.
+	name := "foundry_userdata_13.346-20260102.tar"
+	h.stdout.Reset()
+	if err := h.run("backup", "inspect", name); err != nil || !strings.Contains(h.stdout.String(), "FoundryVTT:   13.346") ||
+		!strings.Contains(h.stdout.String(), "w                        FoundryVTT 12.343") {
+		t.Errorf("inspect: %v\n%s", err, h.stdout)
+	}
+	if err := h.run("restore", "-y", name, "--to", "12.343"); err == nil || !strings.Contains(err.Error(), "cannot downgrade") {
+		t.Errorf("downgrade: %v", err)
+	}
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+}
+
+func TestRestoreRefusesTooOldWorlds(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=14.371\n")
+	h.run("validate")
+	dir := filepath.Join(h.home, "backups", "FoundryVTT")
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	body := `{"name":"old","coreVersion":"9.280"}`
+	tw.WriteHeader(&tar.Header{Name: "Data/worlds/old/world.json", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))})
+	tw.Write([]byte(body))
+	tw.Close()
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "old.tar"), b.Bytes(), 0o644)
+	err := h.run("restore", "-y", "old.tar")
+	if err == nil || !strings.Contains(err.Error(), "only migrates data from v12") || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("got %v", err)
+	}
+	// The scan result is cached next to the archive.
+	if _, err := os.Stat(filepath.Join(dir, "old.tar.json")); err != nil {
+		t.Error(err)
+	}
+	for _, c := range h.fake.Commands() {
+		if strings.Contains(c, "tar -xf") {
+			t.Errorf("extracted although refused: %s", c)
+		}
 	}
 }
 
@@ -605,4 +652,20 @@ func TestDownloadURLFileAndLogsTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.mustFind(t, "docker compose -p foundryvtt_prod -f "+filepath.Join(h.home, "docker", "docker-compose.yml")+" logs --tail 50")
+}
+
+func TestUpgradeRefusesTooOldWorlds(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=11.315\n")
+	h.run("validate")
+	h.fake.On("docker volume inspect", execx.Response{})
+	h.fake.On("docker run --rm -v foundryvtt_UserData:/source:ro "+docker.BusyboxImage+" find", execx.Response{Stdout: `{"name":"old","coreVersion":"9.280"}`})
+	err := h.run("upgrade", "13.351")
+	if err == nil || !strings.Contains(err.Error(), "cannot upgrade to 13.351") || !strings.Contains(err.Error(), "only migrates data from v11") {
+		t.Fatalf("got %v", err)
+	}
+	// --force goes on (and then fails here because 13.351 is not downloaded).
+	if err := h.run("upgrade", "13.351", "--force"); err == nil || !strings.Contains(err.Error(), "not downloaded") {
+		t.Errorf("--force: %v", err)
+	}
 }

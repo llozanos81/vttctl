@@ -95,7 +95,19 @@ tr.sel td { background:#272b35; }
     <h3>Backups</h3>
     <div class="row" style="margin-bottom:.5em"><button class="act" id="bk-create">Create backup</button>
       <label class="muted"><input type="checkbox" id="bk-stop"> stop FoundryVTT during the backup</label></div>
-    <table><thead><tr><th>File</th><th>Version</th><th>Date</th><th>Size</th><th>MD5</th><th></th></tr></thead><tbody id="bk-rows"></tbody></table>
+    <table><thead><tr><th>File</th><th>FoundryVTT</th><th>Worlds</th><th>Date</th><th>Size</th><th>MD5</th><th></th></tr></thead><tbody id="bk-rows"></tbody></table>
+  </div>
+  <div class="card" id="rs-panel" style="margin-top:.8em" hidden>
+    <h3>Restore <span id="rs-file"></span></h3>
+    <p id="rs-info" class="muted"></p>
+    <ul id="rs-worlds"></ul>
+    <div class="row">
+      <label>FoundryVTT version <select id="rs-to"></select></label>
+      <label><input type="checkbox" id="rs-backup-first" checked> back up the current data first</label>
+    </div>
+    <p class="muted">The current user data is replaced; if the restore fails it is put back. Worlds migrate to a newer version the first time they are launched.</p>
+    <p id="rs-blocked" class="muted"></p>
+    <div class="row"><button class="act danger" id="rs-go">Restore</button> <button class="act" id="rs-cancel">Cancel</button></div>
   </div>
 </section>
 
@@ -306,17 +318,49 @@ tr.sel td { background:#272b35; }
     var body = $("bk-rows"); body.textContent = "";
     (o.backups || []).forEach(function (b) {
       var actions = el("td");
-      actions.appendChild(el("button", { class: "act danger", text: "Restore", onclick: function () { run("restore", { file: b.name }); } }));
+      actions.appendChild(el("button", { class: "act danger", text: "Restore", onclick: function () { openRestore(b, o); } }));
       if (o.devEnabled) { actions.appendChild(el("button", { class: "act danger", text: "To dev", onclick: function () { run("restoredev", { file: b.name }); } })); }
       actions.appendChild(el("button", { class: "act danger", text: "Delete", onclick: function () { run("backup-delete", { file: b.name }); } }));
+      var worlds = b.worlds ? b.worlds.map(function (w) { return w.id + " (" + (w.coreVersion || "?") + ")"; }).join(", ") : "read on restore";
       body.appendChild(el("tr", {}, [
         el("td", {}, [el("a", { href: "/backups/" + encodeURIComponent(b.name), text: b.name })]),
-        el("td", { text: b.version || "—" }), el("td", { text: b.date || "—" }), el("td", { text: human(b.size) }),
+        el("td", { text: b.version || "—" }), el("td", { text: worlds || "none" }), el("td", { text: b.date || "—" }), el("td", { text: human(b.size) }),
         el("td", {}, [el("code", { text: b.md5 || "" })]), actions
       ]));
     });
-    if (!(o.backups || []).length) { body.appendChild(el("tr", {}, [el("td", { colspan: "6", class: "muted", text: "No backups yet." })])); }
+    if (!(o.backups || []).length) { body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "muted", text: "No backups yet." })])); }
   }
+  // Restore panel: the target version must be one the backup can run on.
+  function openRestore(b, o) {
+    state.restore = b;
+    $("rs-file").textContent = b.name;
+    $("rs-info").textContent = "Backup of FoundryVTT " + (b.version || "unknown") + (b.worlds ? "" : "; its worlds are read when restoring") + ".";
+    var ul = $("rs-worlds"); ul.textContent = "";
+    (b.worlds || []).forEach(function (w) {
+      ul.appendChild(el("li", { text: (w.title || w.id) + " — FoundryVTT " + (w.coreVersion || "?") + (w.system ? ", " + w.system + " " + (w.systemVersion || "") : "") }));
+    });
+    var sel = $("rs-to"); sel.textContent = "";
+    var targets = b.targets || [];
+    targets.forEach(function (v) {
+      var opt = el("option", { value: v, text: v + (v === o.defaultVersion ? " (current)" : "") });
+      if (v === o.defaultVersion) { opt.selected = true; }
+      sel.appendChild(opt);
+    });
+    $("rs-blocked").textContent = (b.blocked || []).length ? "Not possible: " + b.blocked.join("; ") : "";
+    $("rs-go").disabled = !targets.length;
+    if (!targets.length) { $("rs-blocked").textContent = "No installed FoundryVTT version can run this backup. " + $("rs-blocked").textContent; }
+    $("rs-panel").hidden = false;
+    $("rs-panel").scrollIntoView && $("rs-panel").scrollIntoView();
+  }
+  $("rs-cancel").addEventListener("click", function () { $("rs-panel").hidden = true; });
+  $("rs-go").addEventListener("click", function () {
+    var b = state.restore; if (!b) { return; }
+    var p = { file: b.name };
+    var to = $("rs-to").value;
+    if (to && to !== (state.overview && state.overview.defaultVersion)) { p.to = to; }
+    if ($("rs-backup-first").checked) { p.backup_first = "true"; }
+    run("restore", p).then(function (job) { if (job) { $("rs-panel").hidden = true; } });
+  });
   $("bk-create").addEventListener("click", function () { run("backup", $("bk-stop").checked ? { stop: "true" } : {}); });
 
   // Settings tab.

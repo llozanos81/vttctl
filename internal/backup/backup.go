@@ -39,6 +39,9 @@ type File struct {
 	Size    int64
 	ModTime time.Time
 	MD5     string // from the .md5 sidecar, may be empty
+	// Manifest is nil for archives without a vttctl manifest that were
+	// never inspected (vttctl restore inspects them).
+	Manifest *Manifest
 }
 
 // IsArchive reports whether name has a backup archive suffix.
@@ -77,6 +80,14 @@ func List(dir string) ([]File, error) {
 		f := File{Name: e.Name(), Path: filepath.Join(dir, e.Name()), Size: info.Size(), ModTime: info.ModTime()}
 		f.Version, f.Date = foundry.ParseBackupName(e.Name())
 		f.MD5 = readSidecar(f.Path + ".md5")
+		if m, ok := readSidecarManifest(f.Path); ok {
+			f.Manifest = &m
+		} else if m, ok, _ := ReadManifest(f.Path); ok {
+			f.Manifest = &m
+		}
+		if f.Manifest != nil && f.Manifest.FoundryVersion != "" {
+			f.Version = f.Manifest.FoundryVersion
+		}
 		out = append(out, f)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -108,9 +119,10 @@ func Latest(files []File) (File, bool) {
 
 // Create streams the user-data volume into dir/<name> through a busybox
 // container. The archive is written to <name>.partial and renamed only on
-// success, so an interrupted backup never looks complete. An MD5 sidecar
-// (md5sum format) is written next to it.
-func Create(ctx context.Context, d *docker.Client, dir, volume, name string) (File, error) {
+// success, so an interrupted backup never looks complete. The manifest is
+// the archive's first entry and is also cached in <name>.json; an MD5
+// sidecar (md5sum format) is written next to it.
+func Create(ctx context.Context, d *docker.Client, dir, volume, name string, m Manifest) (File, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return File{}, err
 	}
@@ -129,6 +141,13 @@ func Create(ctx context.Context, d *docker.Client, dir, volume, name string) (Fi
 	}()
 	hash := md5.New() //nolint:gosec // see import
 	buf := bufio.NewWriterSize(io.MultiWriter(out, hash), 1<<20)
+	m.Format, m.Source = 1, ""
+	if m.Worlds == nil {
+		m.Worlds = []World{}
+	}
+	if err := writeManifestEntry(buf, m); err != nil {
+		return File{}, err
+	}
 	err = d.RunBusybox(ctx, []string{volume + ":/source:ro"}, nil, buf, "tar", "-cf", "-", "-C", "/", "source")
 	if err != nil {
 		return File{}, fmt.Errorf("archive volume %s: %w", volume, err)
@@ -150,11 +169,15 @@ func Create(ctx context.Context, d *docker.Client, dir, volume, name string) (Fi
 	if err := config.WriteFileAtomic(final+".md5", []byte(sum+"  "+name+"\n"), 0o644); err != nil {
 		return File{}, err
 	}
+	m.Source = "archive"
+	if err := WriteSidecar(final, m); err != nil {
+		return File{}, err
+	}
 	info, err := os.Stat(final)
 	if err != nil {
 		return File{}, err
 	}
-	f := File{Name: name, Path: final, Size: info.Size(), ModTime: info.ModTime(), MD5: sum}
+	f := File{Name: name, Path: final, Size: info.Size(), ModTime: info.ModTime(), MD5: sum, Manifest: &m}
 	f.Version, f.Date = foundry.ParseBackupName(name)
 	return f, nil
 }
@@ -164,8 +187,10 @@ func Delete(f File) error {
 	if err := os.Remove(f.Path); err != nil {
 		return err
 	}
-	if err := os.Remove(f.Path + ".md5"); err != nil && !os.IsNotExist(err) {
-		return err
+	for _, side := range []string{f.Path + ".md5", sidecarPath(f.Path)} {
+		if err := os.Remove(side); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return nil
 }
@@ -235,48 +260,27 @@ func DetectStrip(path string) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("%s: %w", filepath.Base(path), err)
 		}
-		parts := strings.Split(strings.TrimPrefix(h.Name, "/"), "/")
-		for idx, p := range parts {
-			if p == ".." {
-				return 0, fmt.Errorf("%s: unsafe path %q", filepath.Base(path), h.Name)
+		if strings.Trim(h.Name, "/") == ManifestName {
+			continue
+		}
+		if hasDotDot(h.Name) {
+			return 0, fmt.Errorf("%s: unsafe path %q", filepath.Base(path), h.Name)
+		}
+		// Count components the way Sanitize strips them: "" and "." do
+		// not count, so "./Data/x" needs no stripping.
+		var parts []string
+		for _, p := range strings.Split(h.Name, "/") {
+			if p != "" && p != "." {
+				parts = append(parts, p)
 			}
+		}
+		for idx, p := range parts {
 			if userDataDirs[p] && (idx < len(parts)-1 || h.Typeflag == tar.TypeDir) {
 				return idx, nil
 			}
 		}
 	}
 	return 0, fmt.Errorf("%s: no Data, Config or Logs directory found; not a FoundryVTT user-data archive", filepath.Base(path))
-}
-
-// Restore extracts an archive into a volume and gives the files to
-// uid:gid. Existing files with the same names are overwritten.
-func Restore(ctx context.Context, d *docker.Client, archive, volume string, uid, gid int) error {
-	strip, err := DetectStrip(archive)
-	if err != nil {
-		return err
-	}
-	flag, err := tarFlag(archive)
-	if err != nil {
-		return err
-	}
-	f, err := os.Open(archive)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	args := []string{"tar", "-x" + flag + "f", "-", "-C", "/source"}
-	if strip > 0 {
-		args = append(args, fmt.Sprintf("--strip-components=%d", strip))
-	}
-	mount := volume + ":/source"
-	if err := d.RunBusybox(ctx, []string{mount}, f, nil, args...); err != nil {
-		return fmt.Errorf("extract into volume %s: %w", volume, err)
-	}
-	owner := fmt.Sprintf("%d:%d", uid, gid)
-	if err := d.RunBusybox(ctx, []string{mount}, nil, nil, "chown", "-R", owner, "/source"); err != nil {
-		return fmt.Errorf("chown volume %s: %w", volume, err)
-	}
-	return nil
 }
 
 // Entry is one metadata.json value.

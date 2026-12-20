@@ -81,11 +81,15 @@ function tarWithWorld(world, size) {
   // Restore it from the backups table, typing the file name.
   await until(() => [...d.querySelectorAll("#bk-rows a")].some((a) => a.textContent === name), "backup row");
   const row = [...d.querySelectorAll("#bk-rows tr")].find((tr) => tr.querySelector("a") && tr.querySelector("a").textContent === name);
-  w.__answer = "wrong";
   [...row.querySelectorAll("button")].find((b) => b.textContent === "Restore").click();
+  await until(() => !$("rs-panel").hidden && $("rs-to").options.length > 0, "restore panel");
+  console.log("restore targets:", [...$("rs-to").options].map((o) => o.value).join(","));
+  $("rs-backup-first").checked = false;
+  w.__answer = "wrong";
+  $("rs-go").click();
   await until(() => w.__alert, "refused confirmation");
   w.__answer = name;
-  [...row.querySelectorAll("button")].find((b) => b.textContent === "Restore").click();
+  $("rs-go").click();
   await until(() => /Restore jsdom_upload\.tar — done/.test($("log-title").textContent), "restore job", 600000);
   console.log("restore:", $("log-title").textContent);
   // Delete it again so later steps see the original listing.

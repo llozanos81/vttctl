@@ -86,6 +86,10 @@ type Compat struct {
 	Major  int
 	NodeJS string
 	Alpine string
+	// MigratesFrom is the oldest generation whose world data this major
+	// migrates directly. FoundryVTT keeps compatibility code for about two
+	// generations ({since: N, until: N+2}), so it defaults to Major-2.
+	MigratesFrom int
 }
 
 // LoadCompat reads foundryvtt.json and indexes it by major version.
@@ -99,6 +103,8 @@ func LoadCompat(path string) (map[int]Compat, error) {
 			Version string `json:"version"`
 			NodeJS  string `json:"nodejs"`
 			Alpine  string `json:"alpine"`
+			// Pointer: 0 is not a meaningful default.
+			MigratesFrom *int `json:"migratesFrom"`
 		} `json:"foundryvtt"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -110,7 +116,11 @@ func LoadCompat(path string) (map[int]Compat, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		out[m] = Compat{Major: m, NodeJS: row.NodeJS, Alpine: row.Alpine}
+		c := Compat{Major: m, NodeJS: row.NodeJS, Alpine: row.Alpine, MigratesFrom: m - 2}
+		if row.MigratesFrom != nil {
+			c.MigratesFrom = *row.MigratesFrom
+		}
+		out[m] = c
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%s: no versions listed", path)
@@ -177,4 +187,39 @@ func DownloadedVersions(downloads string) ([]string, error) {
 	}
 	Sort(out)
 	return out, nil
+}
+
+// CheckRestore reports whether user data last written by FoundryVTT
+// dataVersion can run on target. newest is the newest version that wrote
+// the data (the server or any world); oldest is the oldest world. Either may
+// be "" when unknown, and then that check is skipped.
+//
+// FoundryVTT migrates data forward when a world is launched but never
+// backward ("Documents from a core version newer than the running version
+// cannot be migrated"), and only keeps migrations for a few generations.
+func CheckRestore(compat map[int]Compat, newest, oldest, target string) error {
+	if newest != "" && Compare(newest, target) > 0 {
+		return fmt.Errorf("the data was written by FoundryVTT %s, newer than %s: FoundryVTT cannot downgrade data; restore into %s or newer", newest, target, newest)
+	}
+	tm, err := Major(target)
+	if err != nil {
+		return err
+	}
+	c, ok := compat[tm]
+	if !ok {
+		return fmt.Errorf("FoundryVTT %d is not supported", tm)
+	}
+	if oldest == "" {
+		return nil
+	}
+	om, err := Major(oldest)
+	if err != nil {
+		return err
+	}
+	if om < c.MigratesFrom {
+		return fmt.Errorf("a world was last migrated by FoundryVTT %s, but %s only migrates data from v%d or newer: "+
+			"upgrade in steps instead (restore into v%d, launch every world once, back up, and repeat up to v%d)",
+			oldest, target, c.MigratesFrom, min(om+2, tm-1), tm)
+	}
+	return nil
 }

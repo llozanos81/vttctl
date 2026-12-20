@@ -98,6 +98,14 @@ Examples:
   vttctl backup --cleanup foundry_userdata_13.346-20260101.tar -y
 ```
 
+## vttctl backup inspect
+
+Show a backup's FoundryVTT version, its worlds and the versions it can be restored into
+
+```
+vttctl backup inspect <backup>
+```
+
 ## vttctl backup list
 
 List backups
@@ -343,8 +351,37 @@ Restore a backup from ~/.vttctl/backups/FoundryVTT into the user data
 volume. Without an argument, pick one from a list (with --yes: the latest).
 FoundryVTT is stopped during the restore and started again afterwards.
 
+The backup's FoundryVTT version and the version of each world are read
+from the archive (or its .json sidecar). The target version (DEFAULT_VER,
+or --to) must be the same or newer: FoundryVTT never downgrades data. Each
+FoundryVTT release only migrates data from the last two generations, so
+older backups must be upgraded in steps. Worlds migrate the first time
+they are launched in the new version.
+
+The current user data is replaced: it is moved aside, the archive is
+extracted, and on any error the previous data is put back. Use --merge to
+extract over the existing files instead, and --backup-first to keep a copy
+of the current data. Symbolic links and device files in the archive are
+skipped.
+
 ```
-vttctl restore [backup]
+vttctl restore [backup] [flags]
+```
+
+Flags:
+
+```
+      --backup-first   back up the current data before replacing it
+      --force          restore even if the target version cannot read the backup's data
+      --merge          extract over the current files instead of replacing the user data
+      --to string      FoundryVTT version to run after the restore (default: DEFAULT_VER); it becomes the default
+```
+
+Examples:
+
+```
+  vttctl restore foundry_userdata_12.343-20260101.tar
+  vttctl restore foundry_userdata_12.343-20260101.tar --to 13.351 --backup-first
 ```
 
 ## vttctl restore-tar
@@ -353,18 +390,63 @@ Restore any FoundryVTT user-data archive (.tar, .tar.gz, .tgz, .tar.bz2)
 
 Restore an archive made outside vttctl. The archive must contain the
 FoundryVTT user-data directories (Data, Config, Logs) at any depth; leading
-directories are stripped automatically.
+directories are stripped automatically. Archives without a vttctl manifest
+are read completely first to find the worlds' versions.
+
+The backup's FoundryVTT version and the version of each world are read
+from the archive (or its .json sidecar). The target version (DEFAULT_VER,
+or --to) must be the same or newer: FoundryVTT never downgrades data. Each
+FoundryVTT release only migrates data from the last two generations, so
+older backups must be upgraded in steps. Worlds migrate the first time
+they are launched in the new version.
+
+The current user data is replaced: it is moved aside, the archive is
+extracted, and on any error the previous data is put back. Use --merge to
+extract over the existing files instead, and --backup-first to keep a copy
+of the current data. Symbolic links and device files in the archive are
+skipped.
 
 ```
-vttctl restore-tar <file>
+vttctl restore-tar <file> [flags]
+```
+
+Flags:
+
+```
+      --backup-first   back up the current data before replacing it
+      --force          restore even if the target version cannot read the backup's data
+      --merge          extract over the current files instead of replacing the user data
+      --to string      FoundryVTT version to run after the restore (default: DEFAULT_VER); it becomes the default
 ```
 
 ## vttctl restoredev
 
 Restore a backup (default: the latest) into the development instance
 
+Restore a backup into the development instance, which also runs DEFAULT_VER.
+
+The backup's FoundryVTT version and the version of each world are read
+from the archive (or its .json sidecar). The target version (DEFAULT_VER,
+or --to) must be the same or newer: FoundryVTT never downgrades data. Each
+FoundryVTT release only migrates data from the last two generations, so
+older backups must be upgraded in steps. Worlds migrate the first time
+they are launched in the new version.
+
+The current user data is replaced: it is moved aside, the archive is
+extracted, and on any error the previous data is put back. Use --merge to
+extract over the existing files instead, and --backup-first to keep a copy
+of the current data. Symbolic links and device files in the archive are
+skipped.
+
 ```
-vttctl restoredev [backup]
+vttctl restoredev [backup] [flags]
+```
+
+Flags:
+
+```
+      --force   restore even if the target version cannot read the backup's data
+      --merge   extract over the current files instead of replacing the user data
 ```
 
 ## vttctl serve
@@ -429,7 +511,13 @@ vttctl stop
 Build a newer version, make it the default and restart
 
 ```
-vttctl upgrade <version>
+vttctl upgrade <version> [flags]
+```
+
+Flags:
+
+```
+      --force   upgrade even if the current worlds are too old for the target version
 ```
 
 ## vttctl validate

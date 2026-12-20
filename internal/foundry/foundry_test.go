@@ -186,3 +186,38 @@ func TestParsePackageJSONUsesReleaseBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckRestore(t *testing.T) {
+	compat := map[int]Compat{
+		11: {Major: 11, MigratesFrom: 9}, 12: {Major: 12, MigratesFrom: 10},
+		13: {Major: 13, MigratesFrom: 11}, 14: {Major: 14, MigratesFrom: 12},
+	}
+	for _, c := range []struct {
+		newest, oldest, target string
+		ok                     bool
+	}{
+		{"12.343", "12.343", "12.343", true},  // same version
+		{"12.343", "11.315", "13.351", true},  // newer, within two generations
+		{"12.343", "12.331", "14.371", true},  // v14 migrates v12
+		{"13.351", "13.351", "12.343", false}, // never downgrade
+		{"13.351", "13.351", "13.345", false}, // not even within a generation
+		{"11.315", "9.280", "12.343", false},  // v9 worlds are too old for v12
+		{"11.315", "9.280", "11.315", true},   // ... but v11 migrates them
+		{"", "", "13.351", true},              // unknown: no check
+		{"12.343", "12.343", "15.100", false}, // unsupported major
+	} {
+		err := CheckRestore(compat, c.newest, c.oldest, c.target)
+		if (err == nil) != c.ok {
+			t.Errorf("CheckRestore(%s, %s -> %s) = %v", c.newest, c.oldest, c.target, err)
+		}
+	}
+}
+
+func TestLoadCompatMigratesFrom(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f.json")
+	os.WriteFile(p, []byte(`{"foundryvtt":[{"version":"13.xxx","nodejs":"22.x.x","alpine":"3.22"},{"version":"14.xxx","nodejs":"24.x.x","alpine":"3.24","migratesFrom":11}]}`), 0o644)
+	c, err := LoadCompat(p)
+	if err != nil || c[13].MigratesFrom != 11 || c[14].MigratesFrom != 11 {
+		t.Errorf("%+v %v", c, err)
+	}
+}

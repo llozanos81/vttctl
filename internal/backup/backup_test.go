@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,7 @@ func TestDetectStrip(t *testing.T) {
 		"vttctl.tar":     {makeTar(t, "source/", "source/Data/", "source/Data/x"), 1, false},
 		"plain.tar.gz":   {gz.Bytes(), 0, false},
 		"nested.tar":     {makeTar(t, "home/foundry/userdata/Config/options.json"), 3, false},
-		"dotslash.tar":   {makeTar(t, "./", "./Data/", "./Data/x"), 1, false},
+		"dotslash.tar":   {makeTar(t, "./", "./Data/", "./Data/x"), 0, false},
 		"other.tar":      {makeTar(t, "photos/cat.jpg"), 0, true},
 		"traversal.tar":  {makeTar(t, "../Data/x"), 0, true},
 		"file-named.tar": {makeTar(t, "notes/Data"), 0, true}, // a file called Data is not the root
@@ -83,13 +84,34 @@ func TestCreateIsAtomicAndHashed(t *testing.T) {
 	dir := t.TempDir()
 	payload := string(makeTar(t, "source/", "source/Data/x"))
 	f := execx.NewFake().On("docker run --rm -v vol:/source:ro "+docker.BusyboxImage+" tar -cf - -C / source", execx.Response{Stdout: payload})
-	got, err := Create(context.Background(), fakeClient(f), dir, "vol", "foundry_userdata_13.346-20260102.tar")
+	m := Manifest{FoundryVersion: "13.346", Worlds: []World{{ID: "w1", CoreVersion: "12.343"}}}
+	got, err := Create(context.Background(), fakeClient(f), dir, "vol", "foundry_userdata_13.346-20260102.tar", m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := md5.Sum([]byte(payload))
+	data, _ := os.ReadFile(got.Path)
+	sum := md5.Sum(data)
 	if got.MD5 != hex.EncodeToString(sum[:]) || got.Version != "13.346" || got.Date != "20260102" {
 		t.Errorf("%+v", got)
+	}
+	// The manifest is the first entry, busybox's stream follows it, and it
+	// is cached in a .json sidecar.
+	tr := tar.NewReader(bytes.NewReader(data))
+	var entries []string
+	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
+		entries = append(entries, h.Name)
+	}
+	if strings.Join(entries, ",") != ManifestName+",source/,source/Data/x" {
+		t.Errorf("entries %v", entries)
+	}
+	if rm, ok, err := ReadManifest(got.Path); err != nil || !ok || rm.FoundryVersion != "13.346" || rm.Worlds[0].CoreVersion != "12.343" || rm.Source != "archive" {
+		t.Errorf("manifest %+v %v %v", rm, ok, err)
+	}
+	if _, err := os.Stat(got.Path + ".json"); err != nil {
+		t.Error(err)
+	}
+	if strip, err := DetectStrip(got.Path); err != nil || strip != 1 {
+		t.Errorf("strip %d %v", strip, err)
 	}
 	side, _ := os.ReadFile(got.Path + ".md5")
 	if string(side) != got.MD5+"  foundry_userdata_13.346-20260102.tar\n" {
@@ -97,36 +119,170 @@ func TestCreateIsAtomicAndHashed(t *testing.T) {
 	}
 	// A failed backup leaves no archive and no .partial behind.
 	failing := execx.NewFake().On("docker run", execx.Response{Stdout: "half", Err: errors.New("killed")})
-	if _, err := Create(context.Background(), fakeClient(failing), dir, "vol", "foundry_userdata_13.346-20260103.tar"); err == nil {
+	if _, err := Create(context.Background(), fakeClient(failing), dir, "vol", "foundry_userdata_13.346-20260103.tar", Manifest{}); err == nil {
 		t.Fatal("expected error")
 	}
-	entries, _ := os.ReadDir(dir)
+	dirents, _ := os.ReadDir(dir)
 	var names []string
-	for _, e := range entries {
+	for _, e := range dirents {
 		names = append(names, e.Name())
 	}
-	if len(names) != 2 {
+	if len(names) != 3 {
 		t.Errorf("leftovers: %v", names)
 	}
 }
 
-func TestRestoreCommands(t *testing.T) {
+func TestRestoreReplacesWithRollback(t *testing.T) {
 	dir := t.TempDir()
 	p := writeFile(t, dir, "b.tar", makeTar(t, "source/Data/x"))
-	f := execx.NewFake()
-	if err := Restore(context.Background(), fakeClient(f), p, "vol", 3000, 3001); err != nil {
+	img := docker.BusyboxImage
+	f := execx.NewFake().On("docker run --rm -v vol:/source "+img+" ls -A /source", execx.Response{Stdout: "Config\nData\n"})
+	if err := Restore(context.Background(), fakeClient(f), p, "vol", 3000, 3001, RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	cmds := f.Commands()
+	pre := "docker run --rm -v vol:/source " + img + " "
 	want := []string{
-		"docker run --rm -i -v vol:/source " + docker.BusyboxImage + " tar -xf - -C /source --strip-components=1",
-		"docker run --rm -v vol:/source " + docker.BusyboxImage + " chown -R 3000:3001 /source",
+		pre + "ls -A /source",
+		pre + "mkdir /source/" + previousDir,
+		pre + "mv -- /source/Config /source/Data /source/" + previousDir + "/",
+		"docker run --rm -i -v vol:/source " + img + " tar -xf - -C /source",
+		pre + "rm -rf /source/" + previousDir,
+		pre + "chown -R 3000:3001 /source",
 	}
-	if strings.Join(cmds, "\n") != strings.Join(want, "\n") {
-		t.Errorf("got\n%s", strings.Join(cmds, "\n"))
+	if got := f.Commands(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
 	}
-	if len(f.Calls[0].Stdin) == 0 {
-		t.Error("archive not streamed to tar")
+	// The stream reaching tar is stripped and has no manifest.
+	tr := tar.NewReader(bytes.NewReader(f.Calls[3].Stdin))
+	h, err := tr.Next()
+	if err != nil || h.Name != "Data/x" {
+		t.Errorf("first entry %v %v", h, err)
+	}
+
+	// A failing extraction puts the previous data back.
+	f = execx.NewFake().
+		On(pre+"ls -A /source/"+previousDir, execx.Response{Stdout: "Config\nData\n"}).
+		On(pre+"ls -A /source", execx.Response{Stdout: "Data\n" + previousDir + "\n"}).
+		On("docker run --rm -i", execx.Response{Err: errors.New("no space left")})
+	err = Restore(context.Background(), fakeClient(f), p, "vol", 3000, 3001, RestoreOptions{})
+	if err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Fatalf("err %v", err)
+	}
+	cmds := strings.Join(f.Commands(), "\n")
+	for _, w := range []string{
+		pre + "rm -rf -- /source/Data",
+		pre + "mv -- /source/" + previousDir + "/Config /source/" + previousDir + "/Data /source/",
+		pre + "rmdir /source/" + previousDir,
+	} {
+		if !strings.Contains(cmds, w) {
+			t.Errorf("missing %q in\n%s", w, cmds)
+		}
+	}
+	if strings.Contains(cmds, "chown") {
+		t.Error("chown after a failed restore")
+	}
+
+	// --merge extracts over the existing files.
+	f = execx.NewFake()
+	if err := Restore(context.Background(), fakeClient(f), p, "vol", 1, 2, RestoreOptions{Merge: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Commands(); len(got) != 2 || !strings.Contains(got[0], "tar -xf") {
+		t.Errorf("merge: %v", got)
+	}
+}
+
+func TestSanitize(t *testing.T) {
+	build := func(hs ...*tar.Header) []byte {
+		var b bytes.Buffer
+		tw := tar.NewWriter(&b)
+		for _, h := range hs {
+			if h.Typeflag == tar.TypeReg {
+				h.Size = 2
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+			if h.Typeflag == tar.TypeReg {
+				tw.Write([]byte("ok"))
+			}
+		}
+		tw.Close()
+		return b.Bytes()
+	}
+	reg := func(n string) *tar.Header { return &tar.Header{Name: n, Typeflag: tar.TypeReg, Mode: 0o4755} }
+	good := build(
+		&tar.Header{Name: ManifestName, Typeflag: tar.TypeReg, Mode: 0o644},
+		&tar.Header{Name: "source/", Typeflag: tar.TypeDir, Mode: 0o755},
+		reg("source/Data/a"),
+		&tar.Header{Name: "source/Data/l", Typeflag: tar.TypeSymlink, Linkname: "../Config/license.json"},
+		&tar.Header{Name: "source/Data/h", Typeflag: tar.TypeLink, Linkname: "source/Data/a"},
+		&tar.Header{Name: "source/dev", Typeflag: tar.TypeChar},
+	)
+	var out bytes.Buffer
+	st, err := Sanitize(bytes.NewReader(good), &out, 1)
+	if err != nil || st.Entries != 2 || st.Symlinks != 1 || st.Special != 1 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	tr := tar.NewReader(&out)
+	h, _ := tr.Next()
+	if h.Name != "Data/a" || h.Mode != 0o755 {
+		t.Errorf("%s %o", h.Name, h.Mode)
+	}
+	if h, _ = tr.Next(); h.Name != "Data/h" || h.Linkname != "Data/a" {
+		t.Errorf("hard link %s -> %s", h.Name, h.Linkname)
+	}
+	for name, hs := range map[string][]*tar.Header{
+		"dotdot":      {reg("source/Data/../../etc/passwd")},
+		"link out":    {&tar.Header{Name: "source/Data/h", Typeflag: tar.TypeLink, Linkname: "/etc/shadow"}},
+		"link absent": {&tar.Header{Name: "source/Data/h", Typeflag: tar.TypeLink, Linkname: "source/Data/missing"}},
+		"empty":       {&tar.Header{Name: "source/", Typeflag: tar.TypeDir}},
+	} {
+		if _, err := Sanitize(bytes.NewReader(build(hs...)), io.Discard, 1); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestInspectScansArchivesWithoutManifest(t *testing.T) {
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for name, body := range map[string]string{
+		"backup/Data/worlds/old/world.json": `{"name":"old","title":"Old","coreVersion":"9.280","system":"dnd5e"}`,
+		"backup/Data/worlds/new/world.json": `{"id":"new","coreVersion":"13.351","system":"pf2e","systemVersion":"7.0"}`,
+		"backup/Config/options.json":        `{}`,
+	} {
+		tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))})
+		tw.Write([]byte(body))
+	}
+	tw.Close()
+	p := writeFile(t, t.TempDir(), "foundry_userdata_13.351-20260101.tar", b.Bytes())
+	m, err := Inspect(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Source != "scan" || m.FoundryVersion != "13.351" || len(m.Worlds) != 2 || m.Oldest() != "9.280" || m.Newest() != "13.351" {
+		t.Errorf("%+v", m)
+	}
+	if _, ok, _ := ReadManifest(p); ok {
+		t.Error("no manifest expected")
+	}
+}
+
+func TestVolumeWorlds(t *testing.T) {
+	f := execx.NewFake().On("docker run", execx.Response{Stdout: `{"id":"a","coreVersion":"12.343.0","system":"dnd5e"}
+{"name":"b","coreVersion":"bogus"}`})
+	ws, err := VolumeWorlds(context.Background(), fakeClient(f), "vol")
+	if err != nil || len(ws) != 2 || ws[0].CoreVersion != "12.343" || ws[1].ID != "b" || ws[1].CoreVersion != "" {
+		t.Errorf("%+v %v", ws, err)
+	}
+	want := "docker run --rm -v vol:/source:ro " + docker.BusyboxImage + " find /source/Data/worlds -mindepth 2 -maxdepth 2 -name world.json -type f -exec cat {} +"
+	if f.Commands()[0] != want {
+		t.Errorf("%s", f.Commands()[0])
+	}
+	empty := execx.NewFake().On("docker run", execx.Response{Err: errors.New("no such dir")})
+	if ws, err := VolumeWorlds(context.Background(), fakeClient(empty), "vol"); err != nil || len(ws) != 0 {
+		t.Errorf("%v %v", ws, err)
 	}
 }
 

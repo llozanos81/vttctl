@@ -257,7 +257,8 @@ func (a *App) defaultCmd() *cobra.Command {
 }
 
 func (a *App) upgradeCmd() *cobra.Command {
-	return withEnv(&cobra.Command{
+	var force bool
+	cmd := withEnv(&cobra.Command{
 		Use:     "upgrade <version>",
 		GroupID: "setup",
 		Short:   "Build a newer version, make it the default and restart",
@@ -269,6 +270,12 @@ func (a *App) upgradeCmd() *cobra.Command {
 			}
 			if cur := a.Cfg.DefaultVer; cur != "" && foundry.Compare(target, cur) <= 0 {
 				return fmt.Errorf("%s is not newer than the current default %s; use `vttctl default` to switch versions", target, cur)
+			}
+			if err := a.checkUpgrade(cmd.Context(), target); err != nil {
+				if !force {
+					return fmt.Errorf("cannot upgrade to %s: %w (--force upgrades anyway)", target, err)
+				}
+				a.Log.Warnf("Upgrading anyway (--force): %v", err)
 			}
 			if _, err := os.Stat(a.Paths.VersionDir(target)); err != nil {
 				if _, zerr := foundry.FindZip(a.Paths.Downloads(), target); zerr != nil {
@@ -290,10 +297,12 @@ func (a *App) upgradeCmd() *cobra.Command {
 			if err := a.restart(cmd.Context()); err != nil {
 				return err
 			}
-			a.Log.OKf("Upgraded to FoundryVTT %s.", target)
+			a.Log.OKf("Upgraded to FoundryVTT %s. Each world migrates the first time it is launched.", target)
 			return nil
 		},
 	})
+	cmd.Flags().BoolVar(&force, "force", false, "upgrade even if the current worlds are too old for the target version")
+	return cmd
 }
 
 func firstArg(args []string) string {

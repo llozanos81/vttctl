@@ -49,12 +49,20 @@ func realClient() *docker.Client {
 func TestIntegrationBackupRestoreRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	src, dst := scratchVolume(t), scratchVolume(t)
-	inVolume(t, src, "mkdir -p /v/Data/worlds/w /v/Config && echo hello > /v/Data/worlds/w/world.json && echo '{}' > /v/Config/options.json")
+	inVolume(t, src, `mkdir -p /v/Data/worlds/w /v/Config && echo '{"id":"w","coreVersion":"12.343"}' > /v/Data/worlds/w/world.json && echo '{}' > /v/Config/options.json`)
+	inVolume(t, dst, "mkdir -p /v/Data/worlds/old /v/Logs && echo old > /v/Data/worlds/old/world.json")
 
+	worlds, err := VolumeWorlds(ctx, realClient(), src)
+	if err != nil || len(worlds) != 1 || worlds[0].CoreVersion != "12.343" {
+		t.Fatalf("worlds %+v %v", worlds, err)
+	}
 	dir := t.TempDir()
-	f, err := Create(ctx, realClient(), dir, src, "foundry_userdata_13.346-20260102.tar")
+	f, err := Create(ctx, realClient(), dir, src, "foundry_userdata_13.346-20260102.tar", Manifest{FoundryVersion: "13.346", Worlds: worlds})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if m, ok, err := ReadManifest(f.Path); !ok || err != nil || m.Oldest() != "12.343" || m.Newest() != "13.346" {
+		t.Fatalf("manifest %+v %v %v", m, ok, err)
 	}
 	if f.Size == 0 || len(f.MD5) != 32 {
 		t.Fatalf("%+v", f)
@@ -62,11 +70,30 @@ func TestIntegrationBackupRestoreRoundTrip(t *testing.T) {
 	if n, err := DetectStrip(f.Path); err != nil || n != 1 {
 		t.Fatalf("strip %d %v", n, err)
 	}
-	if err := Restore(ctx, realClient(), f.Path, dst, 3000, 3001); err != nil {
+	if err := Restore(ctx, realClient(), f.Path, dst, 3000, 3001, RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := inVolume(t, dst, "cat /v/Data/worlds/w/world.json; stat -c %u:%g /v/Data/worlds/w/world.json; ls /v"); got != "hello\n3000:3001\nConfig\nData" {
+	// The previous content (Logs, the old world) is replaced.
+	if got := inVolume(t, dst, "stat -c %u:%g /v/Data/worlds/w/world.json; ls -A /v; ls /v/Data/worlds"); got != "3000:3001\nConfig\nData\nw" {
 		t.Errorf("restored volume:\n%s", got)
+	}
+
+	// An archive that turns out to be unsafe halfway leaves the volume as
+	// it was.
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for _, n := range []string{"Data/worlds/bad/world.json", "Data/../../escape"} {
+		tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Typeflag: tar.TypeReg, Size: 2})
+		tw.Write([]byte("ok"))
+	}
+	tw.Close()
+	bad := filepath.Join(dir, "bad.tar")
+	os.WriteFile(bad, b.Bytes(), 0o644)
+	if err := Restore(ctx, realClient(), bad, dst, 3000, 3001, RestoreOptions{}); err == nil || !strings.Contains(err.Error(), "unsafe path") {
+		t.Fatalf("unsafe archive: %v", err)
+	}
+	if got := inVolume(t, dst, "ls -A /v; ls /v/Data/worlds"); got != "Config\nData\nw" {
+		t.Errorf("not rolled back:\n%s", got)
 	}
 }
 
@@ -97,7 +124,7 @@ func TestIntegrationRestoreForeignArchives(t *testing.T) {
 			p := filepath.Join(t.TempDir(), name)
 			os.WriteFile(p, b.Bytes(), 0o644)
 			dst := scratchVolume(t)
-			if err := Restore(ctx, realClient(), p, dst, 3000, 3000); err != nil {
+			if err := Restore(ctx, realClient(), p, dst, 3000, 3000, RestoreOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			if got := inVolume(t, dst, "cat /v/Data/x.txt 2>/dev/null || find /v"); got != "ok" {

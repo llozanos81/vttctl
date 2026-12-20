@@ -3,32 +3,38 @@
       {
         "version": "9.xxx",
         "nodejs": "16.5.x",
-        "alpine": "3.16"
+        "alpine": "3.16",
+        "migratesFrom": 7
       },
       {
         "version": "10.xxx",
         "nodejs": "16.13.x",
-        "alpine": "3.16"
+        "alpine": "3.16",
+        "migratesFrom": 8
       },
       {
         "version": "11.xxx",
         "nodejs": "18.x.x",
-        "alpine": "3.18"
+        "alpine": "3.18",
+        "migratesFrom": 9
       },
       {
         "version": "12.xxx",
         "nodejs": "20.x.x",
-        "alpine": "3.20"
+        "alpine": "3.20",
+        "migratesFrom": 10
       },
       {
         "version": "13.xxx",
         "nodejs": "22.x.x",
-        "alpine": "3.22"
+        "alpine": "3.22",
+        "migratesFrom": 11
       },
       {
         "version": "14.xxx",
         "nodejs": "24.x.x",
-        "alpine": "3.24"
+        "alpine": "3.24",
+        "migratesFrom": 12
       }
     ]
   }

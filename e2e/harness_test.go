@@ -230,13 +230,15 @@ func lastLine(s string) string {
 }
 
 // appExec runs a shell command in the FoundryVTT container as its user.
-func (e *env) appExec(script string) string {
+// appExec runs a shell script in the app container; args become $1, $2...
+// (this is test code driving a throwaway container, not vttctl).
+func (e *env) appExec(script string, args ...string) string {
 	e.t.Helper()
 	id := strings.TrimSpace(e.mustDocker("ps", "-q", "--filter", "label=com.docker.compose.project=foundryvtt_prod", "--filter", "label=com.docker.compose.service=app"))
 	if id == "" {
 		e.t.Fatal("app container not running")
 	}
-	return e.mustDocker("exec", id, "sh", "-c", script)
+	return e.mustDocker(append([]string{"exec", id, "sh", "-c", script, "sh"}, args...)...)
 }
 
 type httpResult struct {

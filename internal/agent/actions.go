@@ -122,10 +122,30 @@ var catalog = []Action{
 			}
 			return []string{"backup"}
 		}},
-	{ID: "restore", Group: "Backups", Title: "Restore", Danger: true, Help: "Restore into production; FoundryVTT stops meanwhile (vttctl restore).",
-		Params: []Param{{Name: "file", Label: "Backup", Kind: KindBackup, Required: true}},
-		argv:   func(p map[string]string) []string { return []string{"restore", p["file"]} },
-		title:  func(p map[string]string) string { return "Restore " + p["file"] }},
+	{ID: "restore", Group: "Backups", Title: "Restore", Danger: true,
+		Help: "Replace the production user data with a backup; FoundryVTT stops meanwhile and the previous data is put back if it fails (vttctl restore). " +
+			"The target version must be the backup's or newer and able to migrate its worlds.",
+		Params: []Param{
+			{Name: "file", Label: "Backup", Kind: KindBackup, Required: true},
+			{Name: "to", Label: "FoundryVTT version (default: current)", Kind: KindVersion},
+			{Name: "backup_first", Label: "Back up the current data first", Kind: KindBool},
+		},
+		argv: func(p map[string]string) []string {
+			a := []string{"restore", p["file"]}
+			if p["to"] != "" {
+				a = append(a, "--to", p["to"])
+			}
+			if p["backup_first"] == "true" {
+				a = append(a, "--backup-first")
+			}
+			return a
+		},
+		title: func(p map[string]string) string {
+			if p["to"] != "" {
+				return "Restore " + p["file"] + " into " + p["to"]
+			}
+			return "Restore " + p["file"]
+		}},
 	{ID: "restoredev", Group: "Backups", Title: "Restore into dev", Danger: true, DevOnly: true, Help: "vttctl restoredev.",
 		Params: []Param{{Name: "file", Label: "Backup", Kind: KindBackup, Required: true}},
 		argv:   func(p map[string]string) []string { return []string{"restoredev", p["file"]} },

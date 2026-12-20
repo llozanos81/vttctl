@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,7 +15,6 @@ import (
 	"github.com/llozanos81/vttctl/internal/backup"
 	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/foundry"
-	"github.com/llozanos81/vttctl/internal/logx"
 	"github.com/llozanos81/vttctl/internal/prompt"
 )
 
@@ -46,18 +46,21 @@ a list.`,
 			if len(args) > 0 {
 				return errors.New("file names are only accepted with --cleanup")
 			}
-			return a.backup(cmd.Context(), stop)
+			_, err := a.backup(cmd.Context(), stop, "")
+			return err
 		},
 	})
 	cmd.Flags().BoolVar(&cleanup, "cleanup", false, "delete backups instead of creating one")
 	cmd.Flags().BoolVar(&stop, "stop", false, "stop FoundryVTT during the backup for a consistent snapshot")
-	cmd.AddCommand(a.backupPasswordCmd(), a.backupListCmd())
+	cmd.AddCommand(a.backupPasswordCmd(), a.backupListCmd(), a.backupInspectCmd())
 	return cmd
 }
 
-func (a *App) backup(ctx context.Context, stop bool) error {
+// backup archives the production volume. suffix is added to the file name
+// before the extension (e.g. ".before-restore").
+func (a *App) backup(ctx context.Context, stop bool, suffix string) (backup.File, error) {
 	if !a.Docker.VolumeExists(ctx, docker.Volume) {
-		return fmt.Errorf("volume %s does not exist: nothing to back up", docker.Volume)
+		return backup.File{}, fmt.Errorf("volume %s does not exist: nothing to back up", docker.Volume)
 	}
 	st := a.fetchStatus(ctx)
 	version := st.VersionString()
@@ -65,7 +68,7 @@ func (a *App) backup(ctx context.Context, stop bool) error {
 		version = a.Cfg.DefaultVer
 	}
 	if version == "" {
-		return errors.New("cannot tell the FoundryVTT version: start FoundryVTT or set DEFAULT_VER")
+		return backup.File{}, errors.New("cannot tell the FoundryVTT version: start FoundryVTT or set DEFAULT_VER")
 	}
 	if v, err := foundry.Normalize(version); err == nil {
 		version = v
@@ -77,7 +80,7 @@ func (a *App) backup(ctx context.Context, stop bool) error {
 		if id, err := a.Docker.Container(ctx, docker.ProdProject, docker.AppService); err == nil && id != "" {
 			a.Log.Infof("Stopping FoundryVTT for the backup ...")
 			if err := a.Docker.Compose(ctx, false, "stop", docker.AppService); err != nil {
-				return err
+				return backup.File{}, err
 			}
 			defer func() {
 				// Restart even if the backup was interrupted.
@@ -89,22 +92,29 @@ func (a *App) backup(ctx context.Context, stop bool) error {
 			}()
 		}
 	}
+	worlds, err := backup.VolumeWorlds(ctx, a.Docker, docker.Volume)
+	if err != nil {
+		a.Log.Warnf("Could not read the worlds' versions: %v", err)
+	}
 	begin := a.Now()
-	name := backup.Name(version, begin)
+	name := strings.TrimSuffix(backup.Name(version, begin), ".tar") + suffix + ".tar"
 	if _, err := os.Stat(filepath.Join(a.Paths.Backups(), name)); err == nil {
 		a.Log.Warnf("%s already exists and will be replaced when this backup completes (one backup per version and day).", name)
 	}
 	a.Log.Infof("Backing up FoundryVTT %s to %s ...", version, name)
-	f, err := backup.Create(ctx, a.Docker, a.Paths.Backups(), docker.Volume, name)
+	f, err := backup.Create(ctx, a.Docker, a.Paths.Backups(), docker.Volume, name, backup.Manifest{
+		FoundryVersion: version, Created: begin.UTC(), Vttctl: a.Version, Worlds: worlds,
+	})
 	if err != nil {
-		return err
+		return backup.File{}, err
 	}
+	logWorlds(a.Log, worlds)
 	if err := a.refreshBackups(version); err != nil {
-		return fmt.Errorf("backup saved, but the listing was not updated: %w", err)
+		return f, fmt.Errorf("backup saved, but the listing was not updated: %w", err)
 	}
 	a.Log.OKf("Backup %s (%s, md5 %s) created in %s.", f.Name, backup.HumanSize(f.Size), f.MD5, a.Now().Sub(begin).Round(time.Second))
 	a.Log.Infof("Download it from %s/backups/", a.Cfg.PublicURL())
-	return nil
+	return f, nil
 }
 
 func (a *App) cleanupBackups(names []string) error {
@@ -185,75 +195,6 @@ func (a *App) backupPasswordCmd() *cobra.Command {
 	return a.passwordCmd(a.backupsLogin, "Set or reset the login for the /backups page")
 }
 
-func (a *App) restoreCmd() *cobra.Command {
-	return withEnv(&cobra.Command{
-		Use:     "restore [backup]",
-		GroupID: "data",
-		Short:   "Restore a backup into the user data volume",
-		Long: `Restore a backup from ~/.vttctl/backups/FoundryVTT into the user data
-volume. Without an argument, pick one from a list (with --yes: the latest).
-FoundryVTT is stopped during the restore and started again afterwards.`,
-		Args: cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			path, err := a.pickBackup(firstArg(args))
-			if err != nil {
-				return err
-			}
-			return a.restoreInto(cmd.Context(), path, false)
-		},
-	})
-}
-
-func (a *App) restoreTarCmd() *cobra.Command {
-	return withEnv(&cobra.Command{
-		Use:     "restore-tar <file>",
-		GroupID: "data",
-		Short:   "Restore any FoundryVTT user-data archive (.tar, .tar.gz, .tgz, .tar.bz2)",
-		Long: `Restore an archive made outside vttctl. The archive must contain the
-FoundryVTT user-data directories (Data, Config, Logs) at any depth; leading
-directories are stripped automatically.`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			path, err := filepath.Abs(args[0])
-			if err != nil {
-				return err
-			}
-			if _, err := os.Stat(path); err != nil {
-				return err
-			}
-			return a.restoreInto(cmd.Context(), path, false)
-		},
-	})
-}
-
-func (a *App) restoreDevCmd() *cobra.Command {
-	return withEnv(&cobra.Command{
-		Use:     "restoredev [backup]",
-		GroupID: "data",
-		Short:   "Restore a backup (default: the latest) into the development instance",
-		Args:    cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			arg := firstArg(args)
-			var path string
-			var err error
-			if arg == "" {
-				files, lerr := backup.List(a.Paths.Backups())
-				if lerr != nil {
-					return lerr
-				}
-				latest, ok := backup.Latest(files)
-				if !ok {
-					return fmt.Errorf("no backups in %s", a.Paths.Backups())
-				}
-				path = latest.Path
-			} else if path, err = a.resolveBackup(arg); err != nil {
-				return err
-			}
-			return a.restoreInto(cmd.Context(), path, true)
-		},
-	})
-}
-
 // pickBackup resolves an argument or lets the user pick a backup.
 func (a *App) pickBackup(arg string) (string, error) {
 	if arg != "" {
@@ -282,51 +223,4 @@ func (a *App) pickBackup(arg string) (string, error) {
 		return "", err
 	}
 	return files[i].Path, nil
-}
-
-func (a *App) restoreInto(ctx context.Context, archive string, dev bool) error {
-	volume := docker.Volume
-	if dev {
-		volume = docker.DevVolume
-	}
-	if err := confirmOrCancel(a.Prompt, fmt.Sprintf("Restore %s into volume %s? Files with the same names are overwritten.", filepath.Base(archive), volume)); err != nil {
-		return err
-	}
-	return a.restoreArchive(ctx, archive, dev, a.Log)
-}
-
-// restoreArchive restores without asking; the web agent calls it after the
-// user typed the file name on the /backups page.
-func (a *App) restoreArchive(ctx context.Context, archive string, dev bool, log *logx.Logger) error {
-	volume, project := docker.Volume, docker.ProdProject
-	if dev {
-		volume, project = docker.DevVolume, docker.DevProject
-	}
-	if _, err := backup.DetectStrip(archive); err != nil {
-		return err
-	}
-	if _, err := a.Docker.EnsureVolume(ctx, volume); err != nil {
-		return err
-	}
-	id, _ := a.Docker.Container(ctx, project, docker.AppService)
-	if id != "" {
-		log.Infof("Stopping FoundryVTT during the restore ...")
-		if err := a.Docker.Compose(ctx, dev, "stop", docker.AppService); err != nil {
-			return err
-		}
-	}
-	log.Infof("Restoring %s ...", filepath.Base(archive))
-	err := backup.Restore(ctx, a.Docker, archive, volume, a.Cfg.FoundryUID, a.Cfg.FoundryGID)
-	if id != "" {
-		if serr := a.Docker.Compose(context.WithoutCancel(ctx), dev, "start", docker.AppService); serr != nil {
-			log.Errorf("Could not start FoundryVTT again: %v", serr)
-		} else {
-			log.Infof("FoundryVTT is starting again.")
-		}
-	}
-	if err != nil {
-		return err
-	}
-	log.OKf("Restored %s into %s.", filepath.Base(archive), volume)
-	return nil
 }

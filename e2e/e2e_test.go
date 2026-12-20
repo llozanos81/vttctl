@@ -20,7 +20,7 @@ const worldScript = `set -e
 d=/home/foundry/userdata/Data/worlds/e2e
 mkdir -p "$d"
 head -c 2000000 /dev/urandom > "$d/blob.bin"
-echo '{"id":"e2e"}' > "$d/world.json"
+echo "{\"id\":\"e2e\",\"coreVersion\":\"$1\"}" > "$d/world.json"
 md5sum "$d/blob.bin" | cut -d' ' -f1`
 
 const worldSum = `md5sum /home/foundry/userdata/Data/worlds/e2e/blob.bin | cut -d' ' -f1`
@@ -67,7 +67,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		e.ok("start")
 		e.waitRunning(first.Version)
-		worldMD5 = strings.TrimSpace(e.appExec(worldScript))
+		worldMD5 = strings.TrimSpace(e.appExec(worldScript, first.Version))
 		if tz := strings.TrimSpace(e.appExec("date +%Z")); tz != "CST" && tz != "CDT" {
 			t.Errorf("TIMEZONE not applied in the image: %q", tz)
 		}
@@ -82,6 +82,17 @@ func TestEndToEnd(t *testing.T) {
 	t.Run("upgrades", func(t *testing.T) {
 		e.t = t
 		prev := rels[0]
+		// Worlds only migrate when launched: jumping more than two
+		// generations past them is refused.
+		for _, r := range rels[1:] {
+			if r.Major >= prev.Major+3 {
+				out, err := e.vttctl("", "-y", "upgrade", r.Version)
+				if err == nil || !strings.Contains(out, "only migrates data from") {
+					t.Errorf("upgrade %s -> %s with unlaunched worlds: %v\n%s", prev.Version, r.Version, err, out)
+				}
+				break
+			}
+		}
 		for _, r := range rels[1:] {
 			e.stage(r)
 			out := e.ok("-y", "upgrade", r.Version)
@@ -91,6 +102,7 @@ func TestEndToEnd(t *testing.T) {
 				t.Errorf("upgrade %s output:\n%s", r.Version, out)
 			}
 			e.waitRunning(r.Version)
+			launchWorld(e, r.Version)
 			if got := strings.TrimSpace(e.appExec(worldSum)); got != worldMD5 {
 				t.Fatalf("world data changed by the upgrade %s -> %s: %s != %s", prev.Version, r.Version, got, worldMD5)
 			}
@@ -139,7 +151,16 @@ func TestEndToEnd(t *testing.T) {
 		if out, err := md5sum.CombinedOutput(); err != nil {
 			t.Errorf("md5 sidecar: %v %s", err, out)
 		}
-		// Foreign archive with ./ prefix restored through restore-tar.
+		// The backup records the FoundryVTT and world versions.
+		if out := e.ok("backup", "inspect", filepath.Base(files[0])); !strings.Contains(out, "FoundryVTT:   "+current.Version) ||
+			!strings.Contains(out, "e2e") || !strings.Contains(out, "Restore into: "+current.Version) {
+			t.Errorf("backup inspect:\n%s", out)
+		}
+		exists := func(world string) bool {
+			return strings.TrimSpace(e.appExec("test -f /home/foundry/userdata/Data/worlds/"+world+"/world.json && echo yes || true")) == "yes"
+		}
+		// Foreign archive with ./ prefix restored through restore-tar: it
+		// replaces the user data.
 		foreign := filepath.Join(e.work, "foreign.tar")
 		writeTar(t, foreign, map[string]string{"./Data/worlds/foreign/world.json": `{"id":"foreign"}`})
 		e.ok("-y", "restore-tar", foreign)
@@ -147,6 +168,42 @@ func TestEndToEnd(t *testing.T) {
 		owner := strings.TrimSpace(e.appExec("stat -c %u:%g /home/foundry/userdata/Data/worlds/foreign/world.json"))
 		if owner != "3000:3000" {
 			t.Errorf("restored owner %s", owner)
+		}
+		if exists("e2e") {
+			t.Error("restore kept the previous worlds")
+		}
+		// --merge keeps the current files.
+		second := filepath.Join(e.work, "second.tar")
+		writeTar(t, second, map[string]string{"Data/worlds/second/world.json": `{"id":"second"}`})
+		e.ok("-y", "restore-tar", "--merge", second)
+		e.waitRunning(current.Version)
+		if !exists("foreign") || !exists("second") {
+			t.Error("--merge lost data")
+		}
+		// Data from a newer FoundryVTT is refused before anything changes.
+		newer := filepath.Join(e.work, "newer.tar")
+		writeTar(t, newer, map[string]string{"Data/worlds/newer/world.json": `{"id":"newer","coreVersion":"99.1"}`})
+		if out, err := e.vttctl("", "-y", "restore-tar", newer); err == nil || !strings.Contains(out, "cannot downgrade") {
+			t.Errorf("newer data accepted: %v\n%s", err, out)
+		}
+		// An unsafe entry halfway through rolls the volume back.
+		bad := filepath.Join(e.work, "bad.tar")
+		writeTarOrdered(t, bad, [][2]string{
+			{"Data/worlds/bad/world.json", `{"id":"bad"}`},
+			{"Data/../../escape", "x"},
+		})
+		if out, err := e.vttctl("", "-y", "restore-tar", bad); err == nil || !strings.Contains(out, "unsafe path") {
+			t.Errorf("unsafe archive: %v\n%s", err, out)
+		}
+		e.waitRunning(current.Version)
+		if exists("bad") || !exists("foreign") || !exists("second") {
+			t.Error("failed restore was not rolled back")
+		}
+		// Restoring the vttctl backup brings the original world back.
+		e.ok("-y", "restore", filepath.Base(files[0]))
+		e.waitRunning(current.Version)
+		if got := strings.TrimSpace(e.appExec(worldSum)); got != worldMD5 || exists("foreign") {
+			t.Errorf("restore of %s: world %q, foreign present %v", filepath.Base(files[0]), got, exists("foreign"))
 		}
 		// /backups needs its own login.
 		if r := e.request(http.MethodGet, "/backups/", "", "", nil, nil); r.code != 401 {
@@ -217,13 +274,25 @@ func TestEndToEnd(t *testing.T) {
 		if r := e.admin(http.MethodPost, "/jobs", map[string]any{"action": "restore", "params": map[string]string{"file": name}, "confirm": "nope"}); r.code != 400 {
 			t.Errorf("restore without the right confirmation: %d", r.code)
 		}
-		e.mustJob("restore", map[string]string{"file": name}, name)
+		e.mustJob("restore", map[string]string{"file": name, "backup_first": "true"}, name)
 		e.waitRunning(current.Version)
 		if got := strings.TrimSpace(e.appExec("cat /home/foundry/userdata/Data/worlds/uploaded/world.json")); got != `{"id":"uploaded"}` {
 			t.Errorf("restored world: %q", got)
 		}
+		// backup_first kept the previous data; restoring it brings the
+		// original world back.
+		before, _ := filepath.Glob(filepath.Join(e.home, "backups", "FoundryVTT", "*.before-restore.tar"))
+		if len(before) != 1 {
+			t.Fatalf("before-restore backups: %v", before)
+		}
+		ov := e.admin(http.MethodGet, "/overview", nil)
+		if !bytes.Contains(ov.body, []byte(`"targets":["`+current.Version+`"]`)) {
+			t.Errorf("overview lacks restore targets:\n%s", ov.body)
+		}
+		e.mustJob("restore", map[string]string{"file": filepath.Base(before[0])}, filepath.Base(before[0]))
+		e.waitRunning(current.Version)
 		if got := strings.TrimSpace(e.appExec(worldSum)); got != worldMD5 {
-			t.Errorf("restore removed existing world data")
+			t.Errorf("restoring the before-restore backup: %q", got)
 		}
 
 		// Settings, backup and delete from the web.
@@ -305,5 +374,34 @@ func (e *env) jsdom(t *testing.T) {
 	t.Logf("jsdom:\n%s", out)
 	if err != nil {
 		t.Errorf("jsdom admin page test failed: %v", err)
+	}
+}
+
+// launchWorld does what FoundryVTT does when a world is launched in a new
+// version: it records that version in world.json.
+func launchWorld(e *env, version string) {
+	e.t.Helper()
+	e.appExec(`echo "{\"id\":\"e2e\",\"coreVersion\":\"$1\"}" > /home/foundry/userdata/Data/worlds/e2e/world.json`, version)
+}
+
+// writeTarOrdered writes regular files in the given order.
+func writeTarOrdered(t *testing.T, path string, files [][2]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	tw := tar.NewWriter(f)
+	for _, nf := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: nf[0], Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(nf[1]))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(nf[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
