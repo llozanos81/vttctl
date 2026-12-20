@@ -41,9 +41,31 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.16.0
+          args: --build-tags=e2e,integration
+
+  e2e:
+    # Full install / upgrade chain (fake releases v9-v13) / backups / /admin
+    # in Docker-in-Docker, plus the /admin page driven in jsdom.
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install jsdom
+        run: mkdir -p "$RUNNER_TEMP/jsdom" && npm install --prefix "$RUNNER_TEMP/jsdom" --no-audit --no-fund jsdom@26
+      - name: End-to-end tests
+        env:
+          VTTCTL_E2E_JSDOM: ${{ runner.temp }}/jsdom
+        run: make e2e
 
   build:
-    needs: [test, lint]
+    needs: [test, lint, e2e]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
