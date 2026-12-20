@@ -10,6 +10,50 @@ Global flags:
   -y, --yes           answer yes to confirmations (for scripts)
 ```
 
+## vttctl admin
+
+Manage the /admin web interface login
+
+The /admin page runs vttctl commands from a browser: status, downloads,
+builds, upgrades, start/stop, backups, uploads and restores. It needs
+WEB_ADMIN=true (the default) and its own login, separate from /backups.
+
+```
+vttctl admin
+```
+
+## vttctl admin password
+
+Set or reset the login for the /admin web interface
+
+Set or reset the login for the /admin web interface.
+
+Without flags the new password is asked twice on the terminal. --generate
+(or --reset) creates a random one and prints it; --stdin reads it from
+standard input for scripts. The password is stored as a SHA-512 crypt hash
+and applies immediately, without restarting nginx.
+
+```
+vttctl admin password [flags]
+```
+
+Flags:
+
+```
+      --generate      generate a random password and print it
+      --reset         same as --generate
+      --stdin         read the password from standard input
+      --user string   user name (default "admin")
+```
+
+Examples:
+
+```
+  vttctl admin password             # type a new password
+  vttctl admin password --reset     # forgot it: print a new random one
+  echo "$PW" | vttctl admin password --stdin
+```
+
 ## vttctl attach
 
 Open a shell in the FoundryVTT container
@@ -64,11 +108,14 @@ vttctl backup list
 
 ## vttctl backup password
 
-Set the login for the /backups page
+Set or reset the login for the /backups page
 
-Set the user and password nginx asks for on the /backups page. The
-password is stored as a SHA-512 crypt hash in
-~/.vttctl/docker/nginx/auth/backups.htpasswd and applies immediately.
+Set or reset the login for the /backups page.
+
+Without flags the new password is asked twice on the terminal. --generate
+(or --reset) creates a random one and prints it; --stdin reads it from
+standard input for scripts. The password is stored as a SHA-512 crypt hash
+and applies immediately, without restarting nginx.
 
 ```
 vttctl backup password [flags]
@@ -78,7 +125,17 @@ Flags:
 
 ```
       --generate      generate a random password and print it
+      --reset         same as --generate
+      --stdin         read the password from standard input
       --user string   user name (default "admin")
+```
+
+Examples:
+
+```
+  vttctl admin password             # type a new password
+  vttctl admin password --reset     # forgot it: print a new random one
+  echo "$PW" | vttctl admin password --stdin
 ```
 
 ## vttctl build
@@ -130,6 +187,31 @@ Flags:
       --all   remove every version
 ```
 
+## vttctl config
+
+Show the .env settings (config set KEY=VALUE changes them)
+
+```
+vttctl config
+```
+
+## vttctl config set
+
+Change .env settings (validated; other lines and comments are kept)
+
+Change one or more .env settings. Values are validated together before
+anything is written. Run `vttctl restart` to apply them.
+
+```
+vttctl config set KEY=VALUE...
+```
+
+Examples:
+
+```
+  vttctl config set HOSTNAME=vtt DOMAIN=example.com PUBLIC_PROD_PORT=443 SSL_ENABLED=true
+```
+
 ## vttctl default
 
 Set DEFAULT_VER, the FoundryVTT version `start` runs
@@ -156,13 +238,20 @@ On foundryvtt.com open "Purchased Licenses", choose the Linux or Node.js
 build and copy the timed URL. Quote it: it contains '&'.
 
 ```
-vttctl download <timed-url>
+vttctl download <timed-url> [flags]
+```
+
+Flags:
+
+```
+      --url-file string   read the timed URL from this file and delete it (keeps the token out of process lists)
 ```
 
 Examples:
 
 ```
   vttctl download "https://foundryvtt.com/releases/download?build=346&platform=node&response_type=..."
+  vttctl download --url-file /path/to/url.txt   # the file is deleted after reading
 ```
 
 ## vttctl extract
@@ -192,8 +281,9 @@ vttctl logs [flags]
 Flags:
 
 ```
-  -f, --follow   follow the logs
-      --live     same as --follow
+  -f, --follow        follow the logs
+      --live          same as --follow
+      --tail string   number of lines to show from the end of each log (default "all")
 ```
 
 ## vttctl migrate
@@ -275,6 +365,29 @@ Restore a backup (default: the latest) into the development instance
 
 ```
 vttctl restoredev [backup]
+```
+
+## vttctl serve
+
+Run the /admin web interface agent (Compose starts it; see WEB_ADMIN)
+
+Serve the /admin web interface. Compose runs this as the "agent" service
+when WEB_ADMIN=true (the default); you do not normally run it by hand.
+
+Each action on the page runs this same vttctl binary in a short-lived job
+container, so it behaves like the CLI and survives nginx restarts. Backup
+uploads are chunked and resumable, so archives of tens of GiB are fine.
+The page is only reachable through nginx, behind the /admin login
+(`vttctl admin password`).
+
+```
+vttctl serve [flags]
+```
+
+Flags:
+
+```
+      --listen string   address to listen on (default ":8080")
 ```
 
 ## vttctl start

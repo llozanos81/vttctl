@@ -32,3 +32,7 @@ TIMEZONE=UTC
 # user data to these IDs.
 FOUNDRY_UID=3000
 FOUNDRY_GID=3000
+
+# Web interface at /admin (runs vttctl actions, uploads and restores
+# backups). Its login is separate from /backups: `vttctl admin password`.
+WEB_ADMIN=true

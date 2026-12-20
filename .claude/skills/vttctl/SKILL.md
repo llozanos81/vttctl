@@ -24,7 +24,7 @@ All files vttctl manages live in `~/.vttctl`. Use `--home DIR` or
    Read `~/.vttctl/.env`, which holds the user's settings.
 3. Classify the command you plan to run:
    - **Read-only, always safe:** `info`, `status [--json]`, `diag`, `web`,
-     `logs`, `backup list`, `version`, `--help`.
+     `logs`, `backup list`, `config`, `version`, `--help`.
    - **Changes state, but reversible:** `validate`, `download`, `extract`,
      `build`, `default`, `start`, `stop`, `restart`, `reload`, `backup`,
      `backup password`, `upgrade`, `migrate`.
@@ -52,11 +52,32 @@ All files vttctl manages live in `~/.vttctl`. Use `--home DIR` or
 | Restore foreign archive | `vttctl restore-tar <file.tar[.gz/.bz2]>` |
 | Process hung, container fine | `vttctl reload` (restarts only PM2's node process) |
 | Move from old bash install | `vttctl migrate --from /path/to/checkout` → `vttctl validate` → `vttctl restart` |
-| Backup page password | `vttctl backup password` (or `--generate`) |
+| Backup page password | `vttctl backup password` (or `--reset`) |
+| Admin page password | `vttctl admin password` (or `--reset`, `--stdin`) |
+| Change settings non-interactively | `vttctl config set KEY=VALUE…` → `vttctl restart` |
 
 Timed download URLs are personal and expire within minutes. Never echo,
 log or store them. Ask the user to paste a fresh one if a download fails
 with 403.
+
+## Web administration (/admin)
+
+`/admin/` runs the same commands from a browser (`WEB_ADMIN=true`). Its
+login is separate from `/backups`:
+
+- set it with `vttctl admin password`;
+- if it is lost, run `vttctl admin password --reset`.
+
+Each action is a job container named `vttctl-job-<id>` that runs
+`~/.vttctl/bin/vttctl`.
+
+- **A job fails at once:** read its log in the Jobs tab, or run
+  `docker logs vttctl-job-<id>`.
+- **"Agent is not running":** check `WEB_ADMIN` and run `vttctl start`.
+  If vttctl warns that it is dynamically linked, install a release binary.
+- **Upload stalls:** pick the same file and press Upload; the upload
+  resumes from the server's offset. Partial uploads live in
+  `~/.vttctl/backups/uploads/`.
 
 ## Files under ~/.vttctl
 

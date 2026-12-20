@@ -62,8 +62,11 @@ vttctl version
 Requires Go 1.27 or newer.
 
 ```bash
-go install github.com/llozanos81/vttctl/cmd/vttctl@latest
+CGO_ENABLED=0 go install github.com/llozanos81/vttctl/cmd/vttctl@latest
 ```
+
+`CGO_ENABLED=0` makes a static binary. The `/admin` agent runs the same
+binary inside an Alpine container, where a glibc-linked build cannot start.
 
 ### Shell completion
 
@@ -104,7 +107,9 @@ vttctl keeps all its files in `~/.vttctl`. Use `--home <dir>` or
 │   ├── Dockerfile           rendered by `vttctl build`
 │   └── docker-entrypoint.sh, foundryvtt.json, topdirsize.sh
 ├── backups/FoundryVTT/      backups, *.md5, metadata.json, index.html
-└── docker/                  Compose files and nginx config
+├── backups/uploads/         unfinished /admin uploads (resumable)
+├── bin/vttctl               copy of vttctl run by the /admin agent
+└── docker/                  Compose files, nginx config and logins
 ```
 
 The Compose files, nginx config, entrypoint and version table are built
@@ -119,7 +124,8 @@ User data (worlds, systems, modules) lives in the Docker volume
 
 `vttctl validate` creates `~/.vttctl/.env`. On a terminal it starts a
 wizard; otherwise it writes the defaults. To edit the file later, run
-`vttctl wizard` or use a text editor. Comments are allowed. See
+`vttctl wizard`, `vttctl config set KEY=VALUE…`, the Settings tab in
+`/admin`, or a text editor. Comments are allowed. See
 [`dotenv.example`](dotenv.example).
 
 | Key | Default | Meaning |
@@ -134,6 +140,7 @@ wizard; otherwise it writes the defaults. To edit the file later, run
 | `DEV_ENABLED` | `false` | Also start a development instance with its own volume. |
 | `TIMEZONE` | `UTC` | Timezone set in the image. |
 | `FOUNDRY_UID` / `FOUNDRY_GID` | `3000` | User and group FoundryVTT runs as. |
+| `WEB_ADMIN` | `true` | Run the `/admin` web interface. |
 
 After changing `.env`, run `vttctl restart`.
 
@@ -152,6 +159,42 @@ Use `-y` / `--yes` to answer yes to every confirmation, for example in
 cron jobs. Commands that need a choice fail when not run on a terminal,
 unless you pass the value as an argument.
 
+## Web administration (/admin)
+
+`http(s)://<fqdn>:<port>/admin/` runs vttctl from a browser:
+
+- **Dashboard:** FoundryVTT status, active world, versions, containers
+  and free disk space.
+- **Actions:** start, stop, restart and reload; download, build, upgrade,
+  set the default version and delete versions; create, restore and delete
+  backups; logs, host information and diagnostics.
+- **Backups:** upload archives and restore or delete them. Uploads are sent
+  in 64 MiB pieces and resume after an interruption, so archives of tens of
+  GiB are fine. vttctl checks free disk space first. Uploaded files appear
+  on `/backups`.
+- **Settings:** edit `.env`.
+- **Jobs:** every action runs as a job; its live log stays available.
+
+Each action runs the same vttctl binary in a short-lived container. It
+behaves exactly like the CLI, and a job keeps running while nginx or the
+page restarts (for example during `restart` or `upgrade`). Dangerous actions
+ask you to type the file name or version. Interactive-only commands
+(`attach`, `monitor`, `wizard`, `migrate`) stay on the CLI.
+
+`/admin` has its own login, separate from `/backups`. vttctl creates it with
+a random password on the first `validate` or `start` and prints it once.
+Set or reset it on the server:
+
+```bash
+vttctl admin password             # type a new password
+vttctl admin password --reset     # forgot it: generate and print a new one
+echo "$PW" | vttctl admin password --stdin
+```
+
+The agent behind `/admin` can control Docker, so treat this password like
+root access. Use a strong one, serve the site over HTTPS, and set
+`WEB_ADMIN=false` if you do not need the page.
+
 ## Backups
 
 ```bash
@@ -169,8 +212,10 @@ first time and prints it once. To change it:
 
 ```bash
 vttctl backup password            # prompt for a new password
-vttctl backup password --generate # generate and print one
+vttctl backup password --reset    # generate and print one
 ```
+
+To upload a backup made elsewhere, use the Backups tab in `/admin`.
 
 Restore:
 
@@ -231,10 +276,26 @@ Run `vttctl --help` or `vttctl <command> --help`, or see
 make build         # ./vttctl for this machine
 make test          # unit tests with the race detector
 make integration   # Docker-backed tests (uses throwaway volumes only)
+make e2e           # full end-to-end suite in Docker-in-Docker (see below)
 make lint          # gofmt, go vet, golangci-lint
 make docs          # regenerate docs/commands.md
 make dist          # dist/vttctl_linux_{amd64,arm64} + checksums.txt
 ```
+
+`make e2e` builds vttctl and starts its own Docker-in-Docker daemon, so it
+never touches the host's containers. It then:
+
+1. installs FoundryVTT;
+2. upgrades through every supported major (9 → 13), checking that world
+   data survives each step;
+3. exercises backups and restores;
+4. drives the `/admin` API, including a resumable upload and a restore.
+
+It generates small fake releases by default. To test real releases, put
+FoundryVTT zips in a directory and set `VTTCTL_E2E_ZIPS=/that/dir`. To also
+drive the page in jsdom, set `VTTCTL_E2E_JSDOM` to a directory where
+`npm install jsdom` was run. Other options are documented in
+`e2e/harness_test.go`.
 
 CI runs these on every push and pull request. Pushing a `v*` tag builds
 both binaries and publishes a GitHub release with `checksums.txt`.

@@ -30,6 +30,22 @@ existing install, run `vttctl migrate --from <old checkout>`.
 - Shell completion for bash, zsh and fish (`vttctl completion`).
 - `-y/--yes`, so every command can run from scripts and cron.
 - FoundryVTT v12 entry in `foundryvtt.json` (Node 20, Alpine 3.20).
+- `/admin` web interface (`WEB_ADMIN=true` by default) that runs vttctl
+  actions from a browser: status, logs, download, build, upgrade, start,
+  stop, restart, backups, restores and `.env` settings. Each action runs the
+  vttctl binary in a job container, so jobs survive nginx restarts.
+- Resumable, chunked backup uploads in `/admin` for archives of tens of GiB,
+  with a free-space check and an MD5 computed while uploading. Uploads
+  appear on `/backups`.
+- `vttctl admin password` (`--reset`, `--stdin`) for the `/admin` login,
+  which is separate from `/backups`. `vttctl backup password` gains
+  `--reset` and `--stdin`.
+- `vttctl config` and `vttctl config set KEY=VALUE…`.
+- `vttctl download --url-file`, which keeps the timed URL out of process
+  lists, and `vttctl logs --tail`.
+- End-to-end test suite (`make e2e`) in Docker-in-Docker. It covers every
+  supported major's upgrade chain with real or generated releases, plus
+  backups, restores and the `/admin` API.
 - Claude Code skills for operating vttctl and FoundryVTT
   (`.claude/skills/`).
 - `AGENTS.md` and `CLAUDE.md` with guidance for coding agents.
