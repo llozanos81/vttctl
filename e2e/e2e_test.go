@@ -94,6 +94,9 @@ func TestEndToEnd(t *testing.T) {
 			if got := strings.TrimSpace(e.appExec(worldSum)); got != worldMD5 {
 				t.Fatalf("world data changed by the upgrade %s -> %s: %s != %s", prev.Version, r.Version, got, worldMD5)
 			}
+			if strings.Contains(e.appExec("ls /home/foundry/vtt"), "chrome-sandbox") {
+				t.Errorf("%s: image ships the Electron desktop runtime", r.Version)
+			}
 			if r.Major >= 11 {
 				patched := e.appExec("cat /home/foundry/vtt/resources/app/templates/setup/setup-menu.hbs /home/foundry/vtt/resources/app/templates/setup/update-notes.hbs /home/foundry/vtt/templates/setup/setup-menu.hbs /home/foundry/vtt/templates/setup/update-notes.hbs 2>/dev/null || true")
 				if strings.Contains(patched, `data-action="update"`) {

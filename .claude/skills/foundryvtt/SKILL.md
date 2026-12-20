@@ -15,7 +15,8 @@ description: How FoundryVTT works inside the vttctl Docker stack - release types
 
   The Windows (`.exe`) and macOS (`.app`) builds are rejected. The Electron
   "Linux" build is accepted: vttctl copies its `resources/app/package.json`
-  to the root.
+  to the root, and `.dockerignore` keeps the Electron runtime (Chromium,
+  ~700 MB) out of the image.
 - Download links are **timed** (a few minutes) and **personal**. They carry
   a license token. Never print, log or commit them.
 - Version strings are `<major>.<build>` (`11.315`, `13.346`). vttctl

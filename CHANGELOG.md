@@ -70,6 +70,8 @@ existing install, run `vttctl migrate --from <old checkout>`.
 
 ### Fixed
 
+- Images built from the Electron "Linux" zip no longer include the desktop
+  runtime (Chromium, ~700 MB): only `resources/app` is sent to the build.
 - FoundryVTT 9.280 zips were rejected: their `package.json` says
   `"version": "9.0.0"`. The version now comes from `release.generation` and
   `release.build` when present.

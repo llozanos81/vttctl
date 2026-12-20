@@ -40,13 +40,24 @@ func RenderDockerfile(w io.Writer, d Data) error {
 
 // DockerIgnore limits the build context (FoundryVTT/) to one extracted
 // version and the entrypoint, instead of sending every version to the
-// daemon.
-func DockerIgnore(version string) string {
-	return strings.Join([]string{
+// daemon. For the Electron "Linux" build it also drops the desktop
+// runtime (Chromium, ~700 MB): the server only runs resources/app.
+func DockerIgnore(version string, electron bool) string {
+	lines := []string{
 		"# Managed by vttctl: rewritten on every build.",
 		"*",
 		"!" + version,
 		"!docker-entrypoint.sh",
-		"",
-	}, "\n")
+	}
+	if electron {
+		lines = append(lines,
+			"# Electron build: keep only the Node.js application.",
+			version+"/*",
+			"!"+version+"/package.json",
+			"!"+version+"/resources",
+			version+"/resources/*",
+			"!"+version+"/resources/app",
+		)
+	}
+	return strings.Join(append(lines, ""), "\n")
 }

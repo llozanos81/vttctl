@@ -329,7 +329,7 @@ func (a *App) build(ctx context.Context, version string, force bool) error {
 	if err := config.WriteFileAtomic(a.Paths.Dockerfile(), df.Bytes(), 0o644); err != nil {
 		return err
 	}
-	if err := config.WriteFileAtomic(a.Paths.DockerIgnore(), []byte(build.DockerIgnore(version)), 0o644); err != nil {
+	if err := config.WriteFileAtomic(a.Paths.DockerIgnore(), []byte(build.DockerIgnore(version, isElectron(a.Paths.Foundry(), version))), 0o644); err != nil {
 		return err
 	}
 	a.Log.Infof("Building %s (Node.js %s, Alpine %s) ...", tag, c.NodeJS, c.Alpine)
@@ -456,4 +456,11 @@ func (a *App) removeVersion(ctx context.Context, v string) error {
 		a.Log.Infof("Deleted image %s", docker.Image(v))
 	}
 	return nil
+}
+
+// isElectron reports whether the extracted version is the Electron "Linux"
+// build, whose server lives in resources/app.
+func isElectron(foundryDir, version string) bool {
+	_, err := os.Stat(filepath.Join(foundryDir, version, "resources", "app", "main.js"))
+	return err == nil
 }

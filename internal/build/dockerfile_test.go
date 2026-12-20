@@ -153,10 +153,17 @@ func TestNoEmptyContinuationLines(t *testing.T) {
 }
 
 func TestDockerIgnore(t *testing.T) {
-	got := DockerIgnore("13.346")
+	got := DockerIgnore("13.346", false)
 	for _, want := range []string{"\n*\n", "!13.346\n", "!docker-entrypoint.sh\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
 		}
+	}
+	if strings.Contains(got, "resources") {
+		t.Errorf("Node.js build must not filter resources/: %q", got)
+	}
+	got = DockerIgnore("12.343", true)
+	if !strings.HasSuffix(got, "12.343/*\n!12.343/package.json\n!12.343/resources\n12.343/resources/*\n!12.343/resources/app\n") {
+		t.Errorf("Electron build keeps its desktop runtime: %q", got)
 	}
 }
