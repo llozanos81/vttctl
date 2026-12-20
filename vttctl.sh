@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # Version: 0.05
 
 IP_IDENT="4.ident.me"
@@ -13,101 +14,95 @@ fi
 VTT_HOME=$(pwd)
 ENV_FILE="${VTT_HOME}/.env"
 
-function stop() {
-      CONT_NAME=$(docker container ls -a | awk '/vtt/ && /app/ {print $1}')
-      docker exec -it ${CONT_NAME} pm2 stop all
-      VARS="" FQDN="" docker-compose -p ${PROD_PROJECT} -f ${VTT_HOME}/docker/docker-compose.yml stop
-      VARS="" FQDN="" docker-compose -p ${DEV_PROJECT} -f ${VTT_HOME}/docker/docker-compose-dev.yml stop
-}
+# Source helper scripts
+source "${VTT_HOME}/src/logging.sh"
+source "${VTT_HOME}/src/docker_helpers.sh"
+source "${VTT_HOME}/src/workflow_backup.sh"
+source "${VTT_HOME}/src/common.sh"
+source "${VTT_HOME}/src/workflow_build.sh"
+source "${VTT_HOME}/src/normalize_json.sh"
+# Future: source "${VTT_HOME}/src/workflow_restore.sh"
 
-function getLogs() {
-    VARS="" docker-compose -p ${PROD_PROJECT} -f ${VTT_HOME}/docker/docker-compose.yml logs
-}
+# Check for required tools at the start and provide installation hints
+REQUIRED_TOOLS=(basename cat curl cp date docker docker-compose free getent grep id ip jq rm python3 sed sort timedatectl uname unzip wc xargs awk)
+for tool in "${REQUIRED_TOOLS[@]}"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        log_failure_msg "Required tool '$tool' is not installed or not in PATH."
+        log_failure_msg "Please install it using your package manager. Example: sudo apt install $tool"
+        exit 1
+    fi
+done
 
-function liveLogs() {
-    VARS="" docker-compose -p ${PROD_PROJECT} -f ${VTT_HOME}/docker/docker-compose.yml logs -f
-}
+# Set defaults for configurable variables
+FOUNDRY_UID=${FOUNDRY_UID:-3000}
+FOUNDRY_GID=${FOUNDRY_GID:-3000}
+DOCKER_COMPOSE_FILE="${VTT_HOME}/docker/docker-compose.yml"
+DOWNLOAD_HOME="${VTT_HOME}/downloads"
 
+# Use mktemp for temporary files
 function getVersion() {
-    RESPONSE=${TMP_DIR}/.http_response.txt
-    rm -rf ${RESPONSE}
-    status=$(curl -s -w %{http_code} http://localhost:${NGINX_PROD_PORT}/api/status -H "Accept: application/json" -o ${RESPONSE})
-    if [ ${status} == 200 ]; then
-        JSON=$(cat ${RESPONSE})
-        if echo ${JSON} | jq -e . >/dev/null 2>&1; then
-            echo ${JSON}
-        elif [ ! ${status} == "200" ]; then
-            echo "{ \"running\": \"error\", \"http\": ${status} }"
+    RESPONSE=$(mktemp)
+    trap 'rm -f "$RESPONSE"' RETURN
+    status=$(curl -s -w %{http_code} "http://localhost:${NGINX_PROD_PORT}/api/status" -H "Accept: application/json" -o "$RESPONSE")
+    if [ "$status" == 200 ]; then
+        JSON=$(cat "$RESPONSE")
+        if echo "$JSON" | jq -e . >/dev/null 2>&1; then
+            echo "$JSON"
+        else
+            # Return canonical error JSON
+            jq -n --argjson http ${status} --arg ts "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" '{running:"error",http:$http,active:false,version:null,world:null,system:null,timestamp:$ts}'
         fi
     else
-        echo "{ \"running\": \"error\", \"http\": ${status} }"
+        jq -n --argjson http ${status} --arg ts "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" '{running:"error",http:$http,active:false,version:null,world:null,system:null,timestamp:$ts}'
     fi
 }
 
-function appReload() {
-    CONT_NAME=$(docker container ls -a | awk '/vtt/ && /app/ {print $1}')
-    docker exec -d ${CONT_NAME} pm2 restart foundry
-    sleep 2
-    log_daemon_msg "FoundryVTT nodejs application reloaded."
+# Output diagnostics.json (from running app container) to stdout if available
+function output_diagnostics() {
+    # Find running app container
+    CONT_NAME=$(docker container ls -a --format "{{.ID}} {{.Names}} {{.Status}}" | awk '/vtt/ && /app/ {print $1; exit}')
+    if [[ -z "${CONT_NAME:-}" ]]; then
+        log_failure_msg "No running FoundryVTT app container found."
+        return 1
+    fi
+
+    # Candidate paths inside container where diagnostics.json may be located
+    CANDIDATES=("/home/foundry/userdata/Logs/diagnostics.json" "/home/foundry/userdata/diagnostics.json" "/home/foundry/userdata/diagnostics/diagnostics.json" "/home/foundry/diagnostics.json" "/usr/src/app/diagnostics.json" "/source/Logs/diagnostics.json")
+
+    for path in "${CANDIDATES[@]}"; do
+        if docker exec "${CONT_NAME}" test -f "${path}" >/dev/null 2>&1; then
+            # Output raw JSON to stdout and format with jq on host if available
+            if command -v jq >/dev/null 2>&1; then
+                docker exec "${CONT_NAME}" cat "${path}" | jq . || docker exec "${CONT_NAME}" cat "${path}"
+            else
+                docker exec "${CONT_NAME}" cat "${path}"
+            fi
+            return 0
+        fi
+    done
+
+    # If not found, attempt to create diagnostics using FoundryVTT's internal endpoint if available
+    if docker exec "${CONT_NAME}" test -x /usr/local/bin/pm2 >/dev/null 2>&1; then
+        # Try curl inside container to fetch /diagnostics (best-effort)
+        if docker exec "${CONT_NAME}" sh -c "command -v curl >/dev/null 2>&1"; then
+            if docker exec "${CONT_NAME}" sh -c "curl -sS --fail http://localhost:30000/diagnostics.json" >/dev/null 2>&1; then
+                docker exec "${CONT_NAME}" curl -sS http://localhost:30000/diagnostics.json || true
+                return 0
+            fi
+        fi
+    fi
+
+    log_failure_msg "diagnostics.json not found in container ${CONT_NAME}."
+    return 2
 }
 
-function generateBackupListing() {
-      BACKUP_INDEX="${VTT_HOME}/backups/FoundryVTT/index.html"
-
-      case "${MAJOR_VER}" in
-            9|10)
-                  # 9 and 10 shares template
-                  TEMPLATE_VER=9
-            ;;
-            11|12)
-                  # 11 and 12 shares template
-                  TEMPLATE_VER=11
-            ;;
-            
-      esac
-
-      BACKUP_TEMPLATE="${VTT_HOME}/FoundryVTT/templates/backups.${TEMPLATE_VER}.hbs"
-
-      BACKUP_FILE_TABLE=""
-
-      # Extract version, date, and size information for tar and tar.gz files
-      files=$(ls -hal "${VTT_HOME}/backups/FoundryVTT/" | awk '/^.*\.tar(\.gz|\.bz2)?$/ {print}')
-      while IFS= read -r line; do
-            file=$(echo "${line}" | awk '{print $9}')
-            version=$(echo "${file}" | grep -oP '\d+\.\d{3}')
-            raw_date=$(echo "${file}" | grep -oP '(?<=-)(2\d{7})(?=\.)')
-            date=$(date -d "${raw_date}" +'%Y-%m-%d')
-            size=$(echo "${line}" | awk '{print $5}')
-            md5=$(md5sum ${VTT_HOME}/backups/FoundryVTT/${file} | awk {'print $1'} )
-            BACKUP_FILE_TABLE="${BACKUP_FILE_TABLE}<tr>
-            <td><a href='${file}'>${file}</a></td>
-            <td>${version}</td>
-            <td>${date}</td>
-            <td>${size}</td>
-            <td>${md5}</td>
-            </tr>"
-      done <<< "${files}"
-
-      VTTCTL_VERSION="${VTTCTL_MAJ}.${VTTCTL_MIN} Build ${VTTCTL_BUILD}"
-
-      awk -v refresh="${BACKUP_REFRESH}" \
-          -v file_table="${BACKUP_FILE_TABLE}" \
-          -v version="${VTTCTL_VERSION}" '
-      {
-            gsub("{{BACKUP_REFRESH}}", refresh);
-            gsub("{{BACKUP_FILE_TABLE}}", file_table);
-            gsub("{{VTTCTL_VERSION}}", version);
-            print;
-      }
-      ' "${BACKUP_TEMPLATE}" > "${BACKUP_INDEX}"
-
-}
+# Remove the local definition of generateBackupListing
 
 function progressCursor() {
             i=1
             sp="/-\|"
             echo -n ' '
-            while [ -d /proc/$1 ]; do
+            while [ -d /proc/"$1" ]; do
                 printf "\r%c" "${sp:0:1}"
                 sp="${sp:1}${sp:0:1}"
                 sleep 0.05
@@ -115,71 +110,69 @@ function progressCursor() {
 }
 
 function prodBackup()  {
-      METADATA_FILE="${BACKUP_HOME}metadata.json"
-      json=$(getVersion)
+    METADATA_FILE="${BACKUP_HOME}metadata.json"
+    json=$(getVersion)
     if jq -e . >/dev/null 2>&1 <<<"${json}"; then
-        PROD_VER=$(echo ${json} | jq -r .version)
-        if [[ -n ${PROD_VER} ]]; then
+        PROD_VER=$(echo "${json}" | jq -r .version)
+        if [[ -n "${PROD_VER}" ]]; then
             DATESTAMP=$(date +"%Y%m%d")
-            BACKUP_FILE=foundry_userdata_${PROD_VER}-${DATESTAMP}.tar
+            BACKUP_FILE="foundry_userdata_${PROD_VER}-${DATESTAMP}.tar"
             docker run \
                 --rm \
                 -v foundryvtt_UserData:/source/ \
-                -v ${BACKUP_HOME}:/backup \
+                -v "${BACKUP_HOME}":/backup \
                 busybox \
-                ash -c " \
-                tar -cvf /backup/${BACKUP_FILE} \
-                    -C / /source "
- 
-            #BACKPID=$!
-            #progressCursor "$BACKUPID"
+                ash -c "tar -cvf /backup/${BACKUP_FILE} -C / /source "
 
             docker run \
                 --rm \
-                -v ${BACKUP_HOME}:/backup \
+                -v "${BACKUP_HOME}":/backup \
                 busybox \
                 ash -c "chown ${UID}:${GID} /backup/${BACKUP_FILE}"
 
-            DATE_FILE=$(stat --format="%y" "${BACKUP_HOME}/${BACKUP_FILE}" | awk {'print $1'})
+            DATE_FILE=$(stat --format="%y" "${BACKUP_HOME}/${BACKUP_FILE}" | awk '{print $1}')
 
             if [[ -f "${METADATA_FILE}" ]]; then
-                  rm "${METADATA_FILE}"
+                rm "${METADATA_FILE}"
             fi
 
             shopt -s nullglob
 
-            echo "{" > "${METADATA_FILE}"
-
-            first_file=true
-
+            # Build metadata as a JSON object mapping date -> {version, filename, size}
+            tmp_entries=$(mktemp)
+            >"${tmp_entries}"
             for filename in "${BACKUP_HOME}"*.tar "${BACKUP_HOME}"*.tar.gz "${BACKUP_HOME}"*.tar.bz2; do
-                  if [[ -f "${filename}" ]]; then
-                        version=$(basename "${filename}" | awk -F '[._-]' '{print $(NF-3)"."$(NF-2)}')
-                        date=$(basename "${filename}" | grep -oE '[0-9]{8}' | head -n1)
-                        size=$(stat -c "%s" "${filename}")
-                        size_mb=$(awk -v size="${size}" 'BEGIN{printf "%.0f", (size / 1024 / 1024) + 0.5}')  # Rounding up the size and removing decimal places
-
-                        if [[ "${first_file}" == false ]]; then
-                              echo "," >> "${METADATA_FILE}"
-                        else
-                              first_file=false
-                        fi
-
-                        echo "\"${date}\": { \"version\":\"${version}\", \"filename\":\"${WEB_PROTO}://${FQDN}/backups/$(basename "${filename}")\", \"size\":\"${size_mb} MB\" }" >> "${METADATA_FILE}"
-                  fi
+                if [[ -f "${filename}" ]]; then
+                    basefile=$(basename "${filename}")
+                    IFS="|" read -r version date <<< "$(parse_version "$basefile")"
+                    size=$(stat -c "%s" "${filename}")
+                    size_mb=$(awk -v size="${size}" 'BEGIN{printf "%.0f", (size / 1024 / 1024) + 0.5}')
+                    # Emit one JSON object per line for jq to slurp
+                    jq -n --arg date "${date}" --arg version "${version}" --arg filename "${WEB_PROTO}://${FQDN}/backups/${basefile}" --arg size "${size_mb} MB" '{date:$date,version:$version,filename:$filename,size:$size}' >> "${tmp_entries}"
+                fi
             done
 
-            echo "}" >> "${METADATA_FILE}"
+            # Construct final metadata mapping date -> object
+            if [[ -s "${tmp_entries}" ]]; then
+                jq -n 'reduce inputs as $i ({}; . + {($i.date): {version:$i.version, filename:$i.filename, size:$i.size}})' "${tmp_entries}" > "${METADATA_FILE}"
+            else
+                echo '{}' > "${METADATA_FILE}"
+            fi
+            rm -f "${tmp_entries}"
 
             log_daemon_msg "   - ${BACKUP_FILE} backup file created."
-            generateBackupListing
+
+            # Rebuild metadata and listing, include md5 when creating backup
+            rebuild_metadata "${BACKUP_HOME}" "${WEB_PROTO}" "${FQDN}" "${VTT_HOME}" "${MAJOR_VER}" "${BACKUP_REFRESH}" "${VTTCTL_VERSION}" "true"
+            log_daemon_msg "   - metadata.json and backup listing updated."
+
             log_daemon_msg "   - Download it from ${WEB_PROTO}://${FQDN}/backups/"
         fi
     fi
 }
 
 function getParentDirectoriesToStrip() {
-      tar_output=$(tar -tf $1 | head -n 30)
+      tar_output=$(tar -tf "$1" | head -n 30)
 
       # Look for common parent directories among the paths
       parent_dirs=()
@@ -209,7 +202,7 @@ function getParentDirectoriesToStrip() {
 
 function prodLatestRestore() {
     REST_FILE=$(ls -t backups/FoundryVTT/*tar | head -1)
-    FILE_NAME=$(basename ${REST_FILE})
+    FILE_NAME=$(basename "${REST_FILE}")
     
     docker run \
                 --rm \
@@ -221,9 +214,9 @@ function prodLatestRestore() {
 }
 
 function prodBackupRestore() {
-      REST_FILE=$1
-      STRIP_COMPONENTS=$2
-      FILE_NAME=$(basename ${REST_FILE})
+      REST_FILE="$1"
+      STRIP_COMPONENTS="$2"
+      FILE_NAME=$(basename "${REST_FILE}")
       
       docker run \
             --rm \
@@ -231,18 +224,18 @@ function prodBackupRestore() {
             -v $(pwd)/backups/FoundryVTT/:/backup \
             busybox \
             ash -c "tar -xvf /backup/${FILE_NAME} -C /source/ --strip-components=${STRIP_COMPONENTS}; \
-                    chown -R 3000:3000 /source/"
+                    chown -R ${FOUNDRY_UID}:${FOUNDRY_GID} /source/"
 }
 
 function devLatestRestore() {
     REST_FILE=$(ls -t backups/*tar | head -1)
-    FILE_NAME=$(basename ${REST_FILE})
+    FILE_NAME=$(basename "${REST_FILE}")
     CONT_NAME=$(docker container ls -a | awk '/vtt/ && /app/ {print $1}')
     
     docker run \
                 --rm \
-                --volumes-from $CONT_NAME \
-                -v $VTT_HOME/backups/FoundryVTT/:/backup \
+                --volumes-from "$CONT_NAME" \
+                -v "$VTT_HOME"/backups/FoundryVTT/:/backup \
                 busybox \
                 tar -xvf /backup/${FILE_NAME} -C /
 
@@ -250,23 +243,22 @@ function devLatestRestore() {
 
 function fixOwner() {
     CONT_NAME=$(docker container ls -a | awk '/vtt/ && /app/ {print $1}')
-    # hardcoded 3000 UID and GID
-    docker run --rm --volumes-from ${CONT_NAME} busybox chown 3000:3000 -R /home/foundry/userdata
+    docker run --rm --volumes-from "${CONT_NAME}" busybox chown ${FOUNDRY_UID}:${FOUNDRY_GID} -R /home/foundry/userdata
 }
 
 function fixConfig() {
       # UPnP is not needed in current architecture.
       CONT_NAME=$(docker container ls -a | awk '/vtt/ && /app/ {print $1}')
-      docker run --rm --volumes-from ${CONT_NAME} busybox ash -c \
+      docker run --rm --volumes-from "${CONT_NAME}" busybox ash -c \
             "sed -i 's/\"upnp\": true/\"upnp\": false/' /home/foundry/userdata/Config/options.json"
 }
 
 function getIPaddrByGW() {
       # Only IPv4 supported at this time
       gateway_ip=$(ip route | awk '/default/ {if ($3 ~ /\./) print $3}' | sort -u)
-      interface=$(ip route get ${gateway_ip} | awk '/dev/ {print $3}')
-      ip_address=$(ip -o -4 addr show dev ${interface} | awk -F '[ /]+' '/inet / {print $4}')
-      echo ${ip_address}
+      interface=$(ip route get "${gateway_ip}" | awk '/dev/ {print $3}')
+      ip_address=$(ip -o -4 addr show dev "${interface}" | awk -F '[ /]+' '/inet / {print $4}')
+      echo "${ip_address}"
 }
 
 function getReleases() {
@@ -293,7 +285,7 @@ function getReleases() {
 
       if [[ "${version}" != "${current_version}" ]]; then
             versions+=("{\"version\":\"${version}\",\"build\":[{\"number\":${build},\"latest\":false}]}")
-            current_version=${version}
+            current_version="${version}"
       else
             index=$((${#versions[@]} - 1))
             versions[${index}]=$(jq ".build += [{\"number\":${build},\"latest\":false}]" <<< "${versions[$index]}")
@@ -305,8 +297,9 @@ function getReleases() {
     last_index=$((${#versions[@]} - 1))
     versions[${last_index}]=$(jq ".build[-1].latest=true" <<< "${versions[${last_index}]}")
 
-    json=$(jq -n "{\"versions\":[$(IFS=,; echo "${versions[*]}")]}" 2>/dev/null)
+    json=$(jq -n "{\"versions\":[$(IFS=,; echo "${versions[*]}")] }" 2>/dev/null)
 
+    # Write releases file (already structured). No additional normalization required
     echo "${json}" > "${file_path}"
 
 }
@@ -317,6 +310,7 @@ function isPlatformSupported() {
 
       platform="$1 $2 $3"
       supported=(
+            "Ubuntu 24.04 aarch64"
             "Ubuntu 22.04 aarch64"
             "Ubuntu 22.04 x86_64"
             "Ubuntu 20.04 x86_64"
@@ -357,34 +351,306 @@ function getWebStatus() {
       docker exec -it ${WEB_CONTAINER} ash -c "curl http://localhost/basic_status"       
 }
 
-# Helper logging functions
-      function log_begin_msg() {
-            echo -e " ${light_green}*${reset} "$1 $2 $3
-      }
+# Compatibility wrappers for status output
+function get_status_json() {
+    json=$(getVersion)
+    # Normalize and output canonical JSON schema
+    normalize_json "${json:-}"
+}
 
-      function log_daemon_msg() {
-            echo -e " ${light_white}*${reset} "$1 $2 $3      
-      }
 
-      function log_warning_msg() {
-            echo -e " ${light_yellow}*${reset} "$1 $2 $3
-      }
+function get_status() {
+    # Display system status information
+    log_daemon_msg "System Status:"
+    case "$OS_SUPPORT" in
+        "supported")
+            log_daemon_msg " OS: ${LINUX_DISTRO} ${DISTRO_VERSION} [${color_info}supported${color_reset}]"
+            ;;
+        "unsupported")
+            log_daemon_msg " OS: ${LINUX_DISTRO} ${DISTRO_VERSION} [${color_error}unsupported${color_reset}]"
+            ;;
+        "not tested")
+            log_daemon_msg " OS: ${LINUX_DISTRO} ${DISTRO_VERSION} [${color_warn}not tested${color_reset}]"
+            ;;
+    esac
+    log_daemon_msg " CPU Architecture: ${CPU_ARCH}"
+    log_daemon_msg " CPU Cores: ${CPU_COUNT}"
+    log_daemon_msg " RAM: ${TOTAL_RAM}"
+    log_daemon_msg " Local IP: ${LOCAL_IP}"
+    log_daemon_msg " Public IP: ${PUBLIC_IP}"
+    log_daemon_msg " Ethernet: ${ETHERNET}"
+    log_end_msg 0
+}
 
-      function log_failure_msg() {
-            echo -e " ${light_red}*${reset} "$1 $2 $3           
-      }
+# Helper logging functions moved to src/logging.sh
+#      function log_begin_msg() { ... }
+#      function log_daemon_msg() { ... }
+#      function log_warning_msg() { ... }
+#      function log_failure_msg() { ... }
+#      function log_end_msg() { ... }
 
-      function log_end_msg() {
-            if [ $? -lt 1 ]; then
-                  echo -e " [${light_green}OK${reset}] "
+# Docker/container helper functions moved to src/docker_helpers.sh
+# function stop() { ... }
+# function getLogs() { ... }
+# function liveLogs() { ... }
+# function appReload() { ... }
+# ...etc...
+
+# Centralized user input functions
+prompt_user_choice() {
+    local prompt="$1"
+    local max_choice="$2"
+    local choice
+    while true; do
+        read -p "$prompt" choice
+        if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 0 && choice <= max_choice )); then
+            echo "$choice"
+            return 0
+        else
+            log_warning_msg "Invalid option. Please enter a number between 0 and $max_choice."
+        fi
+    done
+}
+
+prompt_user_confirm() {
+    local prompt="${1:-Are you sure? (y/n): }"
+    local answer
+    while true; do
+        read -p "$prompt" answer
+        case "$answer" in
+            [Yy]*) return 0 ;;
+            [Nn]*) return 1 ;;
+            *) log_warning_msg "Please answer y or n." ;;
+        esac
+    done
+}
+
+# Reusable function: check if a command exists
+command_exists() {
+    command -v "$1" >/dev/null 2>&1 || type "$1" >/dev/null 2>&1
+}
+
+# Reusable function: print a numbered list from an array
+print_numbered_array() {
+    local -n arr=$1
+    local default="$2"
+    for i in "${!arr[@]}"; do
+        idx=$((i+1))
+        if [[ "${arr[$i]}" == "$default" ]]; then
+            echo -e " $idx) ${green}${arr[$i]}${reset}"
+        else
+            echo " $idx) ${arr[$i]}"
+        fi
+    done
+    printf " %2d) Cancel\n" 0
+}
+
+# Helper function for cleanup numbered list
+print_numbered_list() {
+    local items="$1"
+    local default="$2"
+    local arr=()
+    # Convert items to array
+    read -ra arr <<< "$items"
+    for i in "${!arr[@]}"; do
+        idx=$((i+1))
+        if [[ "${arr[$i]}" == "$default" ]]; then
+            echo -e " $idx) ${green}${arr[$i]}${reset}"
+        else
+            echo " $idx) ${arr[$i]}"
+        fi
+    done
+    printf " %2d) Cancel\n" 0
+}
+
+# Cleanup helper functions
+function cleanup_versions() {
+    local VALUE="${1:-}"
+    # Build candidate lists
+    DIR_VERSIONS=$(ls -ld "${VTT_HOME}/FoundryVTT/"*[0-9]* 2>/dev/null | awk '/^d/ {print $NF}' || true)
+    IMG_VERSIONS=$(docker images -a | grep vtt | awk '{print $1":"$2}' 2>/dev/null | awk -F: '{print $2}' || true)
+    BIN_VERSIONS=$(ls "${VTT_HOME}/downloads/" 2>/dev/null | grep -E '[0-9]{1,3}\.[0-9]{1,3}' || true)
+
+    declare -A counts
+    counts[DIR_VERSIONS]=$(echo "${DIR_VERSIONS}" | wc -w)
+    counts[IMG_VERSIONS]=$(echo "${IMG_VERSIONS}" | wc -w)
+    counts[BIN_VERSIONS]=$(echo "${BIN_VERSIONS}" | wc -w)
+
+    max=0; maxvar=""
+    for k in "${!counts[@]}"; do
+        if (( counts[$k] > max )); then
+            max=${counts[$k]}
+            maxvar=$k
+        fi
+    done
+
+    if [[ -n "${maxvar}" && ${max} -gt 0 ]]; then
+        BIGGEST="${!maxvar}"
+    else
+        echo "Nothing to cleanup."
+        exit 1
+    fi
+
+    # Convert to array of version strings
+    version_list=()
+    for entry in ${BIGGEST}; do
+        ver=$(parse_version "$entry" | cut -d'|' -f1)
+        if [[ -n "$ver" ]]; then
+            version_list+=("$ver")
+        fi
+    done
+    # Remove duplicates
+    version_list=($(echo "${version_list[@]}" | tr ' ' '\n' | sort -u | tr '\n' ' '))
+
+    pattern="^[0-9]{1,3}\.[0-9]{1,3}$"
+    DEFAULT_VER=${DEFAULT_VER:-null}
+
+    # Non-interactive if VALUE provided: delete specified version
+    if [[ -n "${VALUE}" ]]; then
+        DEL_VER="${VALUE}"
+        if ! [[ "${DEL_VER}" =~ ${pattern} ]]; then
+            log_failure_msg "Invalid version format: ${DEL_VER}"
+            exit 1
+        fi
+        if prompt_user_confirm "Are you sure you want to remove all v${DEL_VER} related assets? (y/n): "; then
+            log_daemon_msg "Deleting zip file ..."
+            rm -f -- "${VTT_HOME}/downloads/"*${DEL_VER}* >/dev/null 2>&1 || true
+            log_daemon_msg "Deleting extracted folder ..."
+            rm -rf -- "${VTT_HOME}/FoundryVTT/${DEL_VER}/" >/dev/null 2>&1 || true
+            log_daemon_msg "Deleting Docker image ..."
+            docker image rm "foundryvtt:${DEL_VER}" >/dev/null 2>&1 || true
+            log_daemon_msg "Cleaning completed."
+            exit 0
+        else
+            log_failure_msg "Operation cancelled."
+            exit 1
+        fi
+    fi
+
+    # Interactive selection (fallback)
+    count=${#version_list[@]}
+    OPT=""
+    while [[ ${OPT} != "0" ]]; do
+        echo "Choose version to clean/delete ('0' to cancel):"
+        print_numbered_list "${version_list[*]}" "${DEFAULT_VER}"
+        OPT=$(prompt_user_choice "Version to clean/delete?: " $count)
+
+        case ${OPT} in
+            [1-9]*)
+                ((OPT--))
+                DEL_VER=${version_list[$OPT]}
+                if prompt_user_confirm "Are you sure you want to remove all v${DEL_VER} related assets? (y/n): "; then
+                    log_daemon_msg "Deleting zip file ..."
+                    rm -f -- "${VTT_HOME}/downloads/"*${DEL_VER}* >/dev/null 2>&1 || true
+                    log_daemon_msg "Deleting extracted folder ..."
+                    rm -rf -- "${VTT_HOME}/FoundryVTT/${DEL_VER}/" >/dev/null 2>&1 || true
+                    log_daemon_msg "Deleting Docker image ..."
+                    docker image rm "foundryvtt:${DEL_VER}" >/dev/null 2>&1 || true
+                    log_daemon_msg "Cleaning completed."
+                fi
+                break
+                ;;
+            0)
+                log_failure_msg "Cleaning cancelled."
+                false
+                log_end_msg
+                break
+                ;;
+            *)
+                echo "Invalid option."
+                ;;
+        esac
+    done
+
+    exit 1
+}
+
+function cleanup_backups() {
+    local VALUE="$1"
+    mapfile -t BACKUP_FILES < <(find "${BACKUP_HOME}" -maxdepth 1 -name "*.tar*" -type f 2>/dev/null || true)
+
+    if [[ ${#BACKUP_FILES[@]} -eq 0 ]]; then
+        echo "No backup files found in ${BACKUP_HOME}"
+        exit 1
+    fi
+
+    # Non-interactive if VALUE provided -> treat as filename or basename
+    if [[ -n "${VALUE}" ]]; then
+        TARGET_FILE="${VALUE}"
+        if [[ -f "${TARGET_FILE}" ]]; then
+            FILEPATH="${TARGET_FILE}"
+            BASENAME=$(basename "${TARGET_FILE}")
+        else
+            FILEPATH="${BACKUP_HOME}${TARGET_FILE}"
+            BASENAME="${TARGET_FILE}"
+        fi
+
+        if [[ -f "${FILEPATH}" ]]; then
+            if prompt_user_confirm "Delete backup ${BASENAME}? (y/n): "; then
+                rm -f -- "${FILEPATH}"
+                
+                # rebuild metadata.json and index.html after deletion (no md5)
+                IFS="|" read -r parsed_ver parsed_date <<< "$(parse_version "${BASENAME}")"
+                MAJOR_VER="${parsed_ver%%.*}"
+                MAJOR_VER=${MAJOR_VER:-13}
+                VTTCTL_VERSION="${VTTCTL_MAJ:-}.${VTTCTL_MIN:-} Build ${VTTCTL_BUILD:-}"
+                if rebuild_metadata "${BACKUP_HOME}" "${WEB_PROTO}" "${FQDN}" "${VTT_HOME}" "${MAJOR_VER}" "${BACKUP_REFRESH}" "${VTTCTL_VERSION}" "false"; then
+                    log_daemon_msg "Backup '${BASENAME}' deleted and listing updated."
+                    exit 0
+                else
+                    log_failure_msg "Backup '${BASENAME}' deleted but failed to update listing (see logs)."
+                    exit 1
+                fi
             else
-                  echo -e " [${light_red}fail${reset}] "
+                log_failure_msg "Operation cancelled."
+                exit 1
             fi
-      }
+        else
+            log_failure_msg "Backup file not found: ${TARGET_FILE}"
+            exit 1
+        fi
+    fi
+
+    # Interactive listing and deletion
+    echo "Choose backup to delete ('0' to cancel):"
+    for i in "${!BACKUP_FILES[@]}"; do
+        idx=$((i+1))
+        printf " %2d) %s\n" "${idx}" "$(basename "${BACKUP_FILES[$i]}")"
+    done
+    printf " %2d) Cancel\n" 0
+
+    CHOICE=$(prompt_user_choice "Backup to delete?: " $(( ${#BACKUP_FILES[@]} )))
+    if [[ "${CHOICE}" == "0" ]]; then
+        log_failure_msg "Cleaning cancelled."
+        exit 1
+    fi
+    ((CHOICE--))
+    DEL_PATH="${BACKUP_FILES[$CHOICE]}"
+    DEL_NAME=$(basename "${DEL_PATH}")
+    if prompt_user_confirm "Are you sure you want to delete backup ${DEL_NAME}? (y/n): "; then
+        rm -f -- "${DEL_PATH}" >/dev/null 2>&1 || true
+        
+        # rebuild metadata.json and index.html after deletion (no md5)
+        IFS="|" read -r parsed_ver parsed_date <<< "$(parse_version "${DEL_NAME}")"
+        MAJOR_VER="${parsed_ver%%.*}"
+        MAJOR_VER=${MAJOR_VER:-13}
+        VTTCTL_VERSION="${VTTCTL_MAJ:-}.${VTTCTL_MIN:-} Build ${VTTCTL_BUILD:-}"
+        if rebuild_metadata "${BACKUP_HOME}" "${WEB_PROTO}" "${FQDN}" "${VTT_HOME}" "${MAJOR_VER}" "${BACKUP_REFRESH}" "${VTTCTL_VERSION}" "false"; then
+            log_daemon_msg "Backup '${DEL_NAME}' deleted and listing updated."
+        else
+            log_failure_msg "Backup '${DEL_NAME}' deleted but failed to update listing (see logs)."
+            exit 1
+        fi
+    else
+        log_failure_msg "Operation cancelled."
+        exit 1
+    fi
+    exit 0
+}
 
 # Validate if environment is setted up
-if [[ ! -f ${ENV_FILE} &&  $1 != "validate" ]]; then
-      $0 validate
+if [[ ! -f ${ENV_FILE} &&  ${1:-} != "validate" ]]; then
+    $0 validate
 elif [ -f ${ENV_FILE} ]; then
       if [ "${USER}" != "root" ] && ! id -nG "${USER}" | grep -qw "docker"; then
             log_failure_msg "Do not run vttctl as root, add ${USER} to docker group."
@@ -408,6 +674,10 @@ if [ ! -z ${HOSTNAME} ]; then
 else
       FQDN=${DOMAIN}
 fi
+
+# Create VARS with base64 encoded environment variables for the container
+VARS_DATA="FQDN=${FQDN}\nPROXY_PORT=${PROXY_PORT}\nUPNP=${UPNP}"
+VARS=$(echo -e "${VARS_DATA}" | base64 -w 0)
 
 if [[ ${SSL_ENABLED} == "true" ]]; then
       WEB_PROTO="https"
@@ -480,7 +750,503 @@ else
       CPU_ARCH=$(uname -m)
 fi
 
+# OS Support Status
+OS_SUPPORT="not tested"
+if [[ "$CPU_ARCH" == "x86_64" || "$CPU_ARCH" == "aarch64" ]]; then
+    case "$LINUX_DISTRO" in
+        "Ubuntu")
+            if [[ "$DISTRO_VERSION" =~ ^(20\.04|22\.04|24\.04)$ ]]; then
+                OS_SUPPORT="supported"
+            else
+                OS_SUPPORT="unsupported"
+            fi
+            ;;
+        "Debian")
+            if [[ "$DISTRO_VERSION" =~ ^(10|11|12)$ ]]; then
+                OS_SUPPORT="supported"
+            else
+                OS_SUPPORT="unsupported"
+            fi
+            ;;
+        "CentOS"|"Rocky Linux")
+            if [[ "$DISTRO_VERSION" =~ ^(7|8|9)$ ]]; then
+                OS_SUPPORT="supported"
+            else
+                OS_SUPPORT="unsupported"
+            fi
+            ;;
+        *)
+            OS_SUPPORT="not tested"
+            ;;
+    esac
+else
+    OS_SUPPORT="unsupported"
+fi
+
+function run_config_wizard() {
+    echo "========================================"
+    echo "  vttctl Configuration Wizard"
+    echo "========================================"
+    echo ""
+    echo "This wizard will help you configure your .env file."
+    echo "Press Enter to accept default values in brackets."
+    echo "Current values (if any) are shown in parentheses."
+    echo ""
+
+    # Load existing values if .env exists
+    if [[ -f "$ENV_FILE" ]]; then
+        echo "Loading existing configuration..."
+        source "$ENV_FILE" 2>/dev/null || true
+    fi
+
+    # NGINX_PROD_PORT
+    current_nginx="${NGINX_PROD_PORT:-30000}"
+    read -p "Nginx production port [$current_nginx]: " nginx_port
+    NGINX_PROD_PORT="${nginx_port:-$current_nginx}"
+    if ! [[ "$NGINX_PROD_PORT" =~ ^[0-9]+$ ]] || [ "$NGINX_PROD_PORT" -lt 1 ] || [ "$NGINX_PROD_PORT" -gt 65535 ]; then
+        echo "Invalid port number. Using default: 30000"
+        NGINX_PROD_PORT=30000
+    fi
+
+    # NGINX_DEV_PORT
+    current_dev="${NGINX_DEV_PORT:-9043}"
+    read -p "Nginx development port [$current_dev]: " dev_port
+    NGINX_DEV_PORT="${dev_port:-$current_dev}"
+    if ! [[ "$NGINX_DEV_PORT" =~ ^[0-9]+$ ]] || [ "$NGINX_DEV_PORT" -lt 1 ] || [ "$NGINX_DEV_PORT" -gt 65535 ]; then
+        echo "Invalid port number. Using default: 9043"
+        NGINX_DEV_PORT=9043
+    fi
+
+    # PUBLIC_PROD_PORT
+    current_public="${PUBLIC_PROD_PORT:-80}"
+    read -p "Public production port [$current_public]: " public_port
+    PUBLIC_PROD_PORT="${public_port:-$current_public}"
+    if ! [[ "$PUBLIC_PROD_PORT" =~ ^[0-9]+$ ]] || [ "$PUBLIC_PROD_PORT" -lt 1 ] || [ "$PUBLIC_PROD_PORT" -gt 65535 ]; then
+        echo "Invalid port number. Using default: 80"
+        PUBLIC_PROD_PORT=80
+    fi
+
+    # SSL_ENABLED
+    current_ssl="${SSL_ENABLED:-false}"
+    read -p "Enable SSL/HTTPS? (true/false) [$current_ssl]: " ssl_enabled
+    SSL_ENABLED="${ssl_enabled:-$current_ssl}"
+    case "${SSL_ENABLED,,}" in
+        true|false) ;;
+        *) echo "Invalid value. Using default: false"; SSL_ENABLED=false ;;
+    esac
+
+    # HOSTNAME
+    current_hostname="${HOSTNAME:-vtt}"
+    read -p "Hostname prefix for FQDN [$current_hostname]: " hostname
+    HOSTNAME="${hostname:-$current_hostname}"
+    # Basic validation - no spaces or special chars
+    if [[ "$HOSTNAME" =~ [^a-zA-Z0-9\-] ]]; then
+        echo "Warning: Hostname contains special characters. This may cause issues."
+    fi
+
+    # DOMAIN
+    current_domain="${DOMAIN:-localhost}"
+    read -p "Domain name [$current_domain]: " domain
+    DOMAIN="${domain:-$current_domain}"
+
+    # DEFAULT_VER
+    current_default="${DEFAULT_VER:-}"
+    read -p "Default FoundryVTT version (leave empty for latest) [$current_default]: " default_ver
+    DEFAULT_VER="${default_ver:-$current_default}"
+
+    # TIMEZONE
+    current_tz="${TIMEZONE:-UTC}"
+    read -p "Timezone [$current_tz]: " timezone
+    TIMEZONE="${timezone:-$current_tz}"
+
+    # FOUNDRY_UID
+    current_uid="${FOUNDRY_UID:-3000}"
+    read -p "FoundryVTT user ID [$current_uid]: " foundry_uid
+    FOUNDRY_UID="${foundry_uid:-$current_uid}"
+    if ! [[ "$FOUNDRY_UID" =~ ^[0-9]+$ ]] || [ "$FOUNDRY_UID" -lt 1000 ] || [ "$FOUNDRY_UID" -gt 65535 ]; then
+        echo "Invalid UID. Using default: 3000"
+        FOUNDRY_UID=3000
+    fi
+
+    # FOUNDRY_GID
+    current_gid="${FOUNDRY_GID:-3000}"
+    read -p "FoundryVTT group ID [$current_gid]: " foundry_gid
+    FOUNDRY_GID="${foundry_gid:-$current_gid}"
+    if ! [[ "$FOUNDRY_GID" =~ ^[0-9]+$ ]] || [ "$FOUNDRY_GID" -lt 1000 ] || [ "$FOUNDRY_GID" -gt 65535 ]; then
+        echo "Invalid GID. Using default: 3000"
+        FOUNDRY_GID=3000
+    fi
+
+    # DEV_ENABLED
+    current_dev_enabled="${DEV_ENABLED:-false}"
+    read -p "Enable development environment? (true/false) [$current_dev_enabled]: " dev_enabled
+    DEV_ENABLED="${dev_enabled:-$current_dev_enabled}"
+    case "${DEV_ENABLED,,}" in
+        true|false) ;;
+        *) echo "Invalid value. Using default: false"; DEV_ENABLED=false ;;
+    esac
+
+    echo ""
+    echo "========================================"
+    echo "Configuration Summary:"
+    echo "========================================"
+    echo "NGINX_PROD_PORT=$NGINX_PROD_PORT"
+    echo "NGINX_DEV_PORT=$NGINX_DEV_PORT"
+    echo "PUBLIC_PROD_PORT=$PUBLIC_PROD_PORT"
+    echo "SSL_ENABLED=$SSL_ENABLED"
+    echo "HOSTNAME=$HOSTNAME"
+    echo "DOMAIN=$DOMAIN"
+    echo "DEFAULT_VER=$DEFAULT_VER"
+    echo "TIMEZONE=$TIMEZONE"
+    echo "FOUNDRY_UID=$FOUNDRY_UID"
+    echo "FOUNDRY_GID=$FOUNDRY_GID"
+    echo "DEV_ENABLED=$DEV_ENABLED"
+    echo ""
+
+    read -p "Save this configuration? (y/n) [y]: " save_config
+    save_config="${save_config:-y}"
+    case "${save_config,,}" in
+        y|yes)
+            cat > "$ENV_FILE" << EOF
+# vttctl configuration generated by wizard on $(date)
+NGINX_PROD_PORT=$NGINX_PROD_PORT
+NGINX_DEV_PORT=$NGINX_DEV_PORT
+PUBLIC_PROD_PORT=$PUBLIC_PROD_PORT
+SSL_ENABLED=$SSL_ENABLED
+HOSTNAME=$HOSTNAME
+DOMAIN=$DOMAIN
+DEFAULT_VER=$DEFAULT_VER
+TIMEZONE=$TIMEZONE
+FOUNDRY_UID=$FOUNDRY_UID
+FOUNDRY_GID=$FOUNDRY_GID
+DEV_ENABLED=$DEV_ENABLED
+EOF
+            echo "Configuration saved to $ENV_FILE"
+            echo "You can now run './vttctl.sh validate' to check your setup."
+            ;;
+        *)
+            echo "Configuration not saved."
+            ;;
+    esac
+}
+
+
+function upgrade_version() {
+    local target_version="$1"
+    if [[ -z "$target_version" ]]; then
+        log_failure_msg "Usage: $0 upgrade <version>"
+        return 1
+    fi
+
+    local ENV_FILE="${VTT_HOME}/.env"
+    if [[ -f "$ENV_FILE" ]]; then
+        source "$ENV_FILE"
+    fi
+
+    # Check if target version is higher than current
+    if [[ -n "$DEFAULT_VER" ]]; then
+        if ! [[ "$target_version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            log_failure_msg "Invalid version format. Expected: major.minor"
+            return 1
+        fi
+        if [[ "$(printf '%s\n' "$target_version" "$DEFAULT_VER" | sort -V | head -n1)" == "$target_version" && "$target_version" != "$DEFAULT_VER" ]]; then
+            log_failure_msg "Target version $target_version is not higher than current default $DEFAULT_VER"
+            return 1
+        fi
+    fi
+
+    log_daemon_msg "Upgrading to FoundryVTT version $target_version..."
+
+    # Check if version is extracted
+    if [[ ! -d "${VTT_HOME}/FoundryVTT/${target_version}" ]]; then
+        log_failure_msg "Version $target_version not found. Please download and extract it first."
+        return 1
+    fi
+
+    # Build the image
+    export FORCE_REBUILD=false  # or true if needed
+    if ! build_image "$target_version"; then
+        log_failure_msg "Failed to build image for version $target_version"
+        return 1
+    fi
+
+    # Set as default
+    if [[ -f "$ENV_FILE" ]]; then
+        sed -i "s/^DEFAULT_VER=.*/DEFAULT_VER=${target_version}/" "$ENV_FILE"
+    else
+        echo "DEFAULT_VER=${target_version}" > "$ENV_FILE"
+    fi
+
+    # Restart services
+    if ! restart_services; then
+        log_failure_msg "Failed to restart services after upgrade"
+        return 1
+    fi
+
+    log_daemon_msg "Upgrade to $target_version completed successfully."
+}
+
+
+function restore_from_tar() {
+    local tar_file="$1"
+    if [[ -z "$tar_file" ]]; then
+        log_failure_msg "Usage: $0 restore-tar <path_to_tar_file>"
+        return 1
+    fi
+    if [[ ! -f "$tar_file" ]]; then
+        log_failure_msg "Tar file not found: $tar_file"
+        return 1
+    fi
+
+    local file_name=$(basename "$tar_file")
+    local dir_name=$(dirname "$tar_file")
+
+    log_daemon_msg "Restoring from $tar_file..."
+
+    # Determine compression and strip components
+    local tar_cmd="tar"
+    if [[ "$file_name" == *.tar.gz ]]; then
+        tar_cmd="tar -xzf"
+    elif [[ "$file_name" == *.tar.bz2 ]]; then
+        tar_cmd="tar -xjf"
+    elif [[ "$file_name" == *.tar ]]; then
+        tar_cmd="tar -xf"
+    else
+        log_failure_msg "Unsupported file format. Supported: .tar, .tar.gz, .tar.bz2"
+        return 1
+    fi
+
+    # Extract to volume, assuming strip-components=1 for backups
+    docker run \
+        --rm \
+        -v foundryvtt_UserData:/source/ \
+        -v "$dir_name":/backup \
+        busybox \
+        ash -c "$tar_cmd /backup/${file_name} -C /source/ --strip-components=1; \
+                chown -R ${FOUNDRY_UID}:${FOUNDRY_GID} /source/"
+
+    log_daemon_msg "Restore from tar completed."
+}
+
+
+function restore_backup() {
+    log_daemon_msg "Restoring from latest backup..."
+    prodLatestRestore
+    log_daemon_msg "Restore completed."
+}
+
+
+function select_default_version() {
+    local VTT_HOME="${VTT_HOME:-$(pwd)}"
+    local FOUNDRY_JSON="${VTT_HOME}/FoundryVTT/foundryvtt.json"
+    local ENV_FILE="${VTT_HOME}/.env"
+
+    # Source .env for current DEFAULT_VER
+    if [[ -f "$ENV_FILE" ]]; then
+        source "$ENV_FILE"
+    fi
+
+    # Check if foundryvtt.json exists
+    if [[ ! -f "${FOUNDRY_JSON}" ]]; then
+        log_failure_msg "FoundryVTT configuration file not found: ${FOUNDRY_JSON}"
+        return 1
+    fi
+
+    # Parse available versions from extracted directories in FoundryVTT/
+    local json_content=$(cat "${FOUNDRY_JSON}")
+    local versions=()
+
+    for dir in "${VTT_HOME}/FoundryVTT/"*; do
+        if [[ -d "$dir" && $(basename "$dir") =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            local version=$(basename "$dir")
+            versions+=("$version")
+        fi
+    done
+
+    if [[ ${#versions[@]} -eq 0 ]]; then
+        log_failure_msg "No extracted FoundryVTT versions found in ${VTT_HOME}/FoundryVTT/"
+        return 1
+    fi
+
+    # Sort versions
+    IFS=$'\n' versions=($(sort -V <<<"${versions[*]}"))
+    unset IFS
+
+    # Interactive selection with color for current default
+    log_daemon_msg "Select FoundryVTT version to set as default:"
+    local i=1
+    for ver in "${versions[@]}"; do
+        if [[ "$ver" == "$DEFAULT_VER" ]]; then
+            echo -e "$i) \033[32m$ver (current default)\033[0m"
+        else
+            echo "$i) $ver"
+        fi
+        ((i++))
+    done
+    echo -n "Enter choice (0 to cancel, 1-${#versions[@]}): "
+    read -r choice
+    if [[ $choice =~ ^[0-9]+$ ]] && (( choice >= 0 && choice <= ${#versions[@]} )); then
+        if [[ $choice -eq 0 ]]; then
+            log_daemon_msg "Selection cancelled."
+            return 1
+        fi
+        local selected_version="${versions[$((choice-1))]}"
+        log_daemon_msg "Setting default version to: ${selected_version}"
+        # Update .env
+        if [[ -f "$ENV_FILE" ]]; then
+            sed -i "s/^DEFAULT_VER=.*/DEFAULT_VER=${selected_version}/" "$ENV_FILE"
+        else
+            echo "DEFAULT_VER=${selected_version}" > "$ENV_FILE"
+        fi
+        log_daemon_msg "Default version updated. Run 'restart' to apply changes."
+    else
+        log_failure_msg "Invalid selection."
+        return 1
+    fi
+}
+
+
+function print_help() {
+    cat <<EOF
+vttctl.sh - FoundryVTT Docker Orchestration Utility
+Version: 0.05
+
+DESCRIPTION:
+    vttctl is a comprehensive tool for managing FoundryVTT installations using Docker.
+    It handles downloading, building, running, backing up, and restoring FoundryVTT
+    instances with minimal configuration required.
+
+USAGE:
+    ./vttctl.sh <command> [options] [arguments]
+
+CORE COMMANDS:
+    validate        Check system dependencies and generate .env file if missing
+    wizard          Interactive configuration wizard for .env file setup
+    download <url>  Download FoundryVTT from timed URL (Linux/NodeJS platform)
+    build           Build Docker image for selected FoundryVTT version (interactive)
+    start           Start FoundryVTT production services
+    stop            Stop FoundryVTT services
+    info            Display FoundryVTT status information
+
+MANAGEMENT COMMANDS:
+    backup          Create backup of FoundryVTT user data (--cleanup for cleanup)
+    restore         Restore user data from backup (interactive selection)
+    restore-tar <file> Restore user data from external tar file (.tar, .tar.gz, .tar.bz2)
+    restoredev      Restore latest development backup
+    default         Set default FoundryVTT version (interactive)
+    upgrade <ver>   Upgrade to higher FoundryVTT version (build + default + restart)
+    clean           Remove Docker containers (--all removes user data volumes)
+    cleanup         Remove Docker images, binaries, and extracted folders
+
+MONITORING & DIAGNOSTICS:
+    logs            Show container logs (--live for live tailing)
+    web             Show Nginx web container status
+    monitor         Attach to PM2 process monitor in running container
+    diag            Output diagnostics.json from running container
+    status          Display system status information
+
+DEVELOPMENT & UTILITIES:
+    extract <ver>   Extract downloaded FoundryVTT zip for specific version
+    attach          Attach to running FoundryVTT app container shell
+
+OPTIONS:
+    --all           Remove all user data and volumes (with clean/cleanup)
+    --force         Force rebuild of running version (with build)
+    --live          Live log tailing (with logs)
+    --cleanup       Interactive cleanup of old backups (with backup)
+
+EXAMPLES:
+    # Initial setup
+    ./vttctl.sh wizard
+    ./vttctl.sh validate
+    ./vttctl.sh download "https://foundryvtt.com/releases/download?version=11.315&platform=linux"
+    ./vttctl.sh build
+    ./vttctl.sh start
+
+    # Basic operations
+    ./vttctl.sh info
+    ./vttctl.sh logs --live
+    ./vttctl.sh backup
+
+    # Maintenance
+    ./vttctl.sh stop
+    ./vttctl.sh clean --all
+    ./vttctl.sh restore
+
+ENVIRONMENT VARIABLES (.env file):
+    DEFAULT_VER      Default FoundryVTT version to run
+    NGINX_PROD_PORT  Port for Nginx reverse proxy (default: 30000)
+    PUBLIC_PROD_PORT Public port for FoundryVTT access
+    DOMAIN           Public domain for FoundryVTT
+    HOSTNAME         Hostname prefix for FQDN
+    SSL_ENABLED      Enable HTTPS ("true"/"false")
+    DEV_ENABLED      Enable development environment ("true"/"false")
+    FOUNDRY_UID      User ID for FoundryVTT process (default: 3000)
+    FOUNDRY_GID      Group ID for FoundryVTT process (default: 3000)
+
+DIRECTORY STRUCTURE:
+    FoundryVTT/             # Extracted FoundryVTT versions and templates
+    ├── Dockerfile.<major>  # Version-specific Dockerfiles
+    ├── docker-entrypoint.sh # Container entrypoint script
+    └── foundryvtt.json     # Version compatibility data
+    backups/FoundryVTT/     # Backup tarballs and index.html
+    downloads/              # Downloaded FoundryVTT zip files
+    docker/                 # Docker Compose files and Nginx config
+    templates/              # Jinja2 templates for dynamic generation
+    docs/                   # Generated documentation
+    test/                   # BATS test suite
+
+SUPPORTED PLATFORMS:
+    - Debian/Ubuntu 20.04+
+    - CentOS/Rocky Linux 7, 8, 9
+    - Architectures: amd64, aarch64
+
+For detailed documentation, see README.md or docs/commands.md
+For issues and contributions: https://github.com/lloZanos81/vttctl
+
+EOF
+}
+
+function show_info() {
+    json=$(getVersion)
+    if [[ ! -z "$json" ]]; then
+        if jq -e . >/dev/null 2>&1 <<<"$json"; then
+                IS_ACTIVE=$(echo $json | jq .active)
+                VERSION=$(echo $json | jq -r .version)
+                if [ "$IS_ACTIVE" = "true" ]; then
+                        WORLD=$(echo $json | jq -r .world)
+                        SYSTEM=$(echo $json | jq -r .system)
+                        log_daemon_msg "Foundry VTT v$VERSION is running."
+                        log_daemon_msg " System: ${SYSTEM}"
+                        log_daemon_msg " World: ${WORLD//-/ }"
+                        true
+                        log_end_msg $?
+                else
+                        log_daemon_msg "Foundry VTT v$VERSION is running BUT world not active."
+                        true
+                        log_end_msg $?
+                fi
+        else
+                false
+                log_daemon_msg "Foundry VTT is not running."
+                log_end_msg $?
+        fi
+    else
+        log_daemon_msg "Foundry VTT is not running."
+        log_end_msg $?
+    fi
+}
+
+if [[ $# -eq 0 ]]; then
+    print_help
+    exit 0
+fi
+
 case "$1" in
+  help|-h|--help)
+        print_help
+        exit 0
+        ;;
   attach)
         APP_CONTAINER=$(docker container ls -a | awk '/vtt/ && /app/ {print $1}')
         RUNNING_VER=$(docker container ls -a | awk '/vtt/ && /app/ { split($2, a, ":"); print a[2] }')
@@ -491,8 +1257,24 @@ case "$1" in
         exit 1
         ;;
   backup)
-        IS_RUNNING=$($0 status --json=true | jq -r .running)
+        # Do not allow starting backups unless running inside tmux or screen.
+        # This prevents accidental interactive restores/backups that may require
+        # a persistent session.
+        if [[ -z "${STY:-}" && -z "${TMUX:-}" ]]; then
+            log_failure_msg "Backups must be run inside tmux or screen. Aborting."
+            exit 1
+        fi
 
+    if [[ "${2:-}" == "--cleanup" ]]; then
+            log_daemon_msg "Starting interactive backup cleanup."
+            # Set MAJOR_VER for rebuild_metadata, default to 13
+            MAJOR_VER="${MAJOR_VER:-13}"
+            cleanup_backups "${BACKUP_HOME}" "${WEB_PROTO}" "${FQDN}" "${VTT_HOME}" "${MAJOR_VER}" "${BACKUP_REFRESH}" "${VTTCTL_VERSION}"
+            log_end_msg $?
+            exit
+        fi
+
+        IS_RUNNING=$($0 status --json=true | jq -r .running)
         WORLD=$($0 status --json=true | jq -r .world)
 
         if [[ ${WORLD} == "inactive" ]]; then
@@ -504,9 +1286,20 @@ case "$1" in
         if [[ ${IS_RUNNING} && ! ${IS_RUNNING} == "error" && ${IS_ACTIVE} ]]; then
             RUNNING_VER=$($0 status --json=true | jq -r .version)
             MAJOR_VER="${RUNNING_VER%%.*}"
-            log_daemon_msg "Backing up Foundry VTT ${RUNNING_VER}."   
+            VTTCTL_VERSION="${VTTCTL_MAJ}.${VTTCTL_MIN} Build ${VTTCTL_BUILD}"
+            log_daemon_msg "Backing up Foundry VTT ${RUNNING_VER}."
             start_time=$(date +%s)
-            prodBackup
+            create_backup \
+                "${RUNNING_VER}" \
+                "${BACKUP_HOME}" \
+                "${UID}" \
+                "${GID}" \
+                "${WEB_PROTO}" \
+                "${FQDN}" \
+                "${VTT_HOME}" \
+                "${MAJOR_VER}" \
+                "${BACKUP_REFRESH}" \
+                "${VTTCTL_VERSION}"
             end_time=$(date +%s)
             duration=$((end_time - start_time))
 
@@ -523,7 +1316,6 @@ case "$1" in
             if [ ! -z ${hours} ]; then
                   ELAPSED_TIME="${hours}:"
             fi
-            # Format minutes and seconds with leading zeros if below 10
             minutes_formatted=$(printf "%02d" "${minutes}")
             seconds_formatted=$(printf "%02d" "${seconds}")
 
@@ -538,713 +1330,137 @@ case "$1" in
             sleep 1
             $0 backup
         else
-            echo " - Foundry VTT not running."
-            $0 start
-            sleep 1
-            $0 backup
+            log_failure_msg "FoundryVTT is not running or active. Cannot create backup."
+            exit 1
         fi
-        
-        log_end_msg $?
-        exit 1 
         ;;
   build)
-      log_daemon_msg "Building ${DESC}" "${NAME}"
-      IS_RUNNING=$($0 status --json=true | jq -r '.running')
-      if [[ "${IS_RUNNING}" == "true" ]]; then
-            RUNNING_VER=$($0 status --json=true | jq -r .version)
-      elif [[ ! ${DEFAULT_VER} == "" ]]; then
-            RUNNING_VER=${DEFAULT_VER}
-            log_daemon_msg "Default version is set to ${RUNNING_VER}"
-      fi
-
-      if [[ (! -z $2 && $2 == "--force") || (${RUNNING_VER} == "") ]];then
-            # List all available extracted binaries folders
-            log_daemon_msg "Forced build, listing all available versions."
-            VERSIONS=$(ls -l ${VTT_HOME}/FoundryVTT/ | grep -oE '[0-9]{1,2}\.[0-9]{3,4}' | grep -v '^$')
-      else
-            # List all available extracted binaries folders but running or default version
-            ls -l ${VTT_HOME}/FoundryVTT/ | grep -oE '^d.* [0-9]{1,2}\.[0-9]{3,4}$' | awk '{print $NF}' | grep -v "${RUNNING_VER}"
-            VERSIONS=$(ls -l ${VTT_HOME}/FoundryVTT/ | grep -oE '^d.* [0-9]{1,2}\.[0-9]{3,4}$' | awk '{print $NF}' | grep -v "${RUNNING_VER}")
-      fi
-
-      #  Validating if is there any available FoundryVTT binaries.
-      if [[ -z ${VERSIONS} ]]; then
-            log_daemon_msg " No FoundryVTT binares available, Use $0 download \"TIMED_URL\""
-            log_end_msg $?
-      else
-            log_daemon_msg " "${VERSIONS}" version(s) available!"
-            OPT=""
-            # Print list, choose version to build
-            while [[ $OPT != "0" ]]; do
-                  word_count=$(echo "${VERSIONS}" | wc -w)
-
-                  if [[ ${word_count} -gt 1 ]]; then
-                        echo " Choose version to build ('0' to cancel):"
-                        count=1
-
-                        for VER in ${VERSIONS}; do
-                              echo " $count) $VER"
-                              ((count++))
-                        done
-                        read -p " Version to build?: " OPT
-                  else 
-                        # If only one is available auto-build kicks in.
-                        OPT=1
-                        echo "Building FoundryVTT ${VERSIONS} ..."
-                  fi
-
-                  # Choosing Build options, up to 9 available versions.
-                  case ${OPT} in
-                        [1-9])
-                              BUILD_VER=$(echo "${VERSIONS}" | sed -n "${OPT}p")
-                              matching_images=$(docker images | awk '{print $1":"$2}' | grep "${BUILD_VER}")
-                              if [ -z "${matching_images}" ]; then
-                                    echo "Image 'foundryvtt:${BUILD_VER}' not found, building."
-                              else
-                                    read -p "Are you sure you want to rebuild image 'foundryvtt:${BUILD_VER}'? (y/n): " confirmation
-
-                                    # Process user's confirmation
-                                    if [[ "${confirmation}" == "y" || "${confirmation}" == "Y" ]]; then                              
-                                          $0 stop
-                                          # Delete matching images
-                                          docker image rm ${matching_images} >/dev/null 2>&1
-                                          echo "Image(s) matching '${BUILD_VER}' deleted. Re-building."
-                                    else
-                                          echo "Image building cancelled."
-                                          exit
-                                    fi
-                              fi
-
-
-                              for EX in ${VERSIONS}; do
-                                    if [[ "$EX" != "${BUILD_VER}" ]]; then
-                                          exclude+=($EX)
-                                    fi
-                              done
-
-                              # Preparing docker build environment
-                              rm ${VTT_HOME}/FoundryVTT/.dockerignore >/dev/null 2>&1
-                              echo "${exclude[@]}" > ${VTT_HOME}/FoundryVTT/.dockerignore
-                              MAJOR_VER="${BUILD_VER%%.*}"
-                              TIMEZONE=$(timedatectl | grep "Time zone" | awk {'print $3'})
-
-                              echo "Building version: ${BUILD_VER}"
-                              cp ${VTT_HOME}/FoundryVTT/Dockerfile.${MAJOR_VER} ${VTT_HOME}/FoundryVTT/Dockerfile
-                              cp ${VTT_HOME}/FoundryVTT/docker-entrypoint.sh ${VTT_HOME}/FoundryVTT/${BUILD_VER}/
-                              docker build --progress=plain \
-                                    --build-arg BUILD_VER=${BUILD_VER} \
-                                    --build-arg TIMEZONE=${TIMEZONE} \
-                                    -t foundryvtt:${BUILD_VER} \
-                                    -f ${VTT_HOME}/FoundryVTT/Dockerfile ${VTT_HOME}/FoundryVTT
-                              break
-                              ;;
-                        0)
-                              echo "Canceled."
-                              break
-                              ;;
-                        *)
-                              echo "Invalid option."
-                              ;;
-                  esac
-            done
-      fi
-
-      # Create frontend network if not exists
-      if [[ -z $(docker network ls --filter name=frontend --format "{{.Name}}") ]]; then
-            docker network create frontend
-      fi
-
-      # Create foundryvtt_UserData volume if not exists
-      if [[ -z $(docker volume ls --filter name=foundryvtt_prod_UserData --format "{{.Name}}") ]]; then
-            docker volume create foundryvtt_prod_UserData
-      fi
-
-      log_end_msg $?
-      exit 1
-      ;;
-  clean)  
-        $0 stop
-        echo "Deleting FoundryVTT containers ..."
-        VARS="" TAG=${TAG} FQDN=${FQDN} docker-compose -p ${PROD_PROJECT} -f ${VTT_HOME}/docker/docker-compose.yml down
-        VARS="" TAG=${TAG} FQDN=${FQDN} docker-compose -p ${DEV_PROJECT} -f ${VTT_HOME}/docker/docker-compose-dev.yml down
-        if [[ (! -z $2 && $2 == "--all") ]];then
-            read -p "Are you sure you want to delete all data? (y/n): " answer
-            if [[ $answer == "y" ]]; then
-                  echo "Deleting userdata docker volume ..."
-                  VOLUME_NAME=$(docker volume ls --filter "name=UserData" --format "{{.Name}}")
-                  if [[ -n $VOLUME_NAME ]]; then
-                        docker volume rm $VOLUME_NAME >/dev/null 2>&1
-                        echo " - ${VOLUME_NAME} volume deleted."
-                  else
-                        echo " - UserData volume does not exist."
-                  fi
-            else
-                  echo "Operation cancelled."
-            fi
+        build_version=""
+        if [[ $# -ge 2 && "${2:-}" == "--force" ]]; then
+            FORCE_REBUILD=true
+        elif [[ $# -ge 2 && "${2:-}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            build_version="${2:-}"
         fi
-        exit 1
+        build_image "$build_version"
+        ;;
+  clean)
+    if [[ $# -ge 2 && "${2:-}" == "--all" ]]; then
+            read -p "Are you sure you want to clean ALL containers and volumes? This will permanently delete user data. (y/N): " confirm
+            if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+                log_failure_msg "Clean cancelled."
+                exit 1
+            fi
+            log_daemon_msg "Removing all containers and volumes."
+            docker compose -f "${DOCKER_COMPOSE_FILE}" down -v --remove-orphans
+            log_end_msg $?
+            exit
+        fi
+        read -p "Are you sure you want to clean the containers? This will stop and remove them. (y/N): " confirm
+        if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+            log_failure_msg "Clean cancelled."
+            exit 1
+        fi
+        log_daemon_msg "Removing containers."
+        docker compose -f "${DOCKER_COMPOSE_FILE}" down --remove-orphans
+        log_end_msg $?
         ;;
   cleanup)
-      if [[ (! -z $2 && $2 == "--all") ]];then
-            DEFAULT_VER=""
-      fi
-      DIR_VERSIONS=$(ls -ld ${VTT_HOME}/FoundryVTT/*[0-9]* | awk '/^d/ {print $NF}')
-      IMG_VERSIONS=$(docker images -a | grep vtt | awk {'print $1":"$2'})
-      BIN_VERSIONS=$(ls ${VTT_HOME}/downloads/ | grep -E '[0-9]{2,3}\.[0-9]{2,3}')
-
-      declare -A word_counts
-
-      # Loop through each variable
-      for var_name in DIR_VERSIONS IMG_VERSIONS BIN_VERSIONS; do
-            var_value=${!var_name}  # Get the value of the variable using indirect expansion
-            word_count=$(echo "${var_value}" | wc -w)
-            word_counts[${var_name}]=${word_count}
-      done
-
-      # Find the variable with the maximum word count
-      max_words=0
-      max_variable=""
-      for var_name in "${!word_counts[@]}"; do
-            if (( word_counts[$var_name] > max_words )); then
-            max_words=${word_counts[$var_name]}
-            max_variable=$var_name
-            fi
-      done
-
-      if [[ -n $max_variable ]]; then
-            BIGGEST=${!max_variable}
-      else
-            echo "Nothing to cleanup."
-            exit 1
-      fi
-
-      pattern="[0-9]{1,3}\.[0-9]{1,3}"
-
-      count=1
-      DEFAULT_VER=${DEFAULT_VER:-null}
-      if [[ ${DEFAULT_VER} == "null" ]]; then
-            echo "Default version is not set"
-      else
-            echo "Default version ${DEFAULT_VER}"            
-      fi
-      while [[ ${OPT} != "0" ]]; do
-            list=()
-            echo "Choose version to clean/delete ('0' to cancel):"
-            for i in ${BIGGEST}; do
-                  [[ $i =~ ${pattern} ]] && version="${BASH_REMATCH[0]}"
-                  if [ ! ${version} == ${DEFAULT_VER} ]; then
-                        list+=($version)
-                        echo "${count}) ${version}"
-                        ((count++))
-                  fi
-            done
-            read -p "Version to clean/delete?: " OPT
-
-            case ${OPT} in
-                  [1-9])
-                        ((OPT--))
-                        DEL_VER=${list[$OPT]}
-                        read -p "Are you sure you want to remove all v${DEL_VER} related assets? (y/n): " confirmation
-                        if [ "${confirmation}" == "y" ] || [ "${confirmation}" == "Y" ]; then
-                              log_daemon_msg "Deleting zip file ..."
-                              rm -f ${VTT_HOME}/downloads/*${DEL_VER}* >/dev/null 2>&1
-                              log_daemon_msg "Deleting extracted folder ..."
-                              rm -rf ${VTT_HOME}/FoundryVTT/${DEL_VER}/ >/dev/null 2>&1
-                              log_daemon_msg "Deleting Docker image ..."
-                              docker image rm foundryvtt:${DEL_VER} >/dev/null 2>&1
-                              log_daemon_msg "Cleaning completed."
-                        fi
-                        break
-                        ;;
-                  0)
-                        log_failure_msg "Cleaning cancelled."
-                        false
-                        log_end_msg
-                        break
-                        ;;
-                  *)
-                        echo "Invalid option."
-                        ;;
-            esac
-      done
-      exit 1
-      ;;        
-  userdata)
-      JSON_OUTPUT=$($0 diag)
-      if [[ $2 == "--version" && ! -z $2 ]]; then
-            FOUNDRY_GENERATION=$(echo "$JSON_OUTPUT" | jq -r '.foundry.generation')
-            FOUNDRY_BUILD=$(echo "$JSON_OUTPUT" | jq -r '.foundry.build')
-            echo "$FOUNDRY_GENERATION.$FOUNDRY_BUILD"
-      fi
-      exit 1
-      ;;
+    if [[ $# -ge 2 && "${2:-}" == "--all" ]]; then
+            log_daemon_msg "Removing all containers, volumes, images, binaries, and extracted folders."
+            docker compose -f "${DOCKER_COMPOSE_FILE}" down -v --remove-orphans
+            docker system prune -f
+            rm -rf "${VTT_HOME}/"*.tgz "${VTT_HOME}/"*.zip "${DOWNLOAD_HOME}" "${VTT_HOME}/FoundryVTT/"*/
+            log_end_msg $?
+            exit
+        fi
+        cleanup_versions
+        ;;
   default)
-        if [ ! -n ${DEFAULT_VER} ]; then
-            VERSIONS=$(docker images -a | grep vtt | awk {'print $2'})
-            word_count=$(echo "${VERSIONS}" | wc -w)
-            if [ $word_count == 1 ]; then
-                  echo ${VERSIONS}
-            fi
-        fi
-        DEFAULT_VER=${DEFAULT_VER:-null}
-        if [[ ${DEFAULT_VER} == "null" ]]; then
-            VERSION_MSG="Default version is not set"
-        else
-            VERSION_MSG="Default version ${DEFAULT_VER}"
-        fi
-        log_daemon_msg "Setting default version of Foundry VTT. (${VERSION_MSG})"
-        VERSIONS=$(docker images -a | grep vtt | awk {'print $2'})
-        if [[ -z ${VERSIONS} ]]; then
-            log_failure_msg "No available built FoundryVTT images, can't set default."
-            exit 1
-        fi
-        OPT=""
-        while [[ ${OPT} != "0" ]]; do
-              word_count=$(echo "${VERSIONS}" | wc -w)
-              if [[ $word_count -gt 1 ]]; then
-                  echo "Choose version to build ('0' to cancel):"
-                  count=1
-
-                  for VER in ${VERSIONS}; do
-                        if [[ $VER == ${DEFAULT_VER} ]]; then
-                              echo -e "${count}) ${green}${VER}${reset}"
-                        else
-                              echo "${count}) ${VER}"
-                        fi
-                        ((count++))
-                  done
-                  read -p "Version to set as default?: " OPT
-              else 
-                  OPT=1
-              fi
-
-            case ${OPT} in
-                  [1-9])
-                        NEW_DEFAULT_VER=$(echo "${VERSIONS}" | sed -n "${OPT}p")
-                        USERDATA_VERSION=$($0 userdata --version)
-                        scale=1000
-                        NEW_DEFAULT_VER_SCALED=$(awk -v num="$NEW_DEFAULT_VER" -v scale="$scale" 'BEGIN{ print int(num * scale) }')
-                        USERDATA_VERSION_SCALED=$(awk -v num="$USERDATA_VERSION" -v scale="$scale" 'BEGIN{ print int(num * scale) }')
-                        if [[ ${NEW_DEFAULT_VER_SCALED} -ge ${USERDATA_VERSION_SCALED} ]]; then
-                              sed -i "s/^DEFAULT_VER=.*/DEFAULT_VER=${NEW_DEFAULT_VER}/" "${ENV_FILE}"
-                              echo "New default version is ${NEW_DEFAULT_VER}."
-                        else
-                              log_failure_msg "Current userdata version is ${USERDATA_VERSION} can't default to lower app version."
-                              log_failure_msg " - Restore v${NEW_DEFAULT_VER} userdata and then change default."
-                        fi
-                        break
-                        ;;
-                  0)
-                        echo "Canceled."
-                        false
-                        log_end_msg $?
-                        break
-                        ;;
-                  *)
-                        echo "Invalid option."
-                        ;;
-            esac
-        done
-        exit 1     
+        select_default_version
         ;;
   diag)
-            docker run \
-                  --rm \
-                  -v foundryvtt_prod_UserData:/source/ \
-                  busybox \
-                  ash -c "if [ -f /source/Logs/diagnostics.json ]; then cat /source/Logs/diagnostics.json; fi"
-
-      ;;
+        output_diagnostics
+        ;;
   download)
-        if [[ $2 =~ ${REGEX_URL} ]]; then 
-            VERSION=$(echo "$2" | grep -oP "(?<=releases\/)\d+\.\d+")
-            MAJOR_VER="${VERSION%%.*}"
-            FOUNDRY_VERSIONS="${VTT_HOME}/FoundryVTT/foundryvtt.json"
-            MAJOR_MINOR=$(jq -r '.foundryvtt | map(.version | capture("(?<major>\\d+)")) | sort_by(.major | tonumber) | first | .major' ${FOUNDRY_VERSIONS})
-            MAJOR_MAJOR=$(jq -r '.foundryvtt | map(.version | capture("(?<major>\\d+)")) | sort_by(.major | tonumber) | last | .major' ${FOUNDRY_VERSIONS})
-
-
-            if [[ (${MAJOR_VER} -ge ${MAJOR_MINOR}) && (${MAJOR_VER} -le ${MAJOR_MAJOR}) ]]; then
-                  DEST="${VTT_HOME}/FoundryVTT"
-                  count=$(find ${DEST}/ -type d -name "[0-9][0-9].*[0-9][0-9][0-9]" | wc -l)
-                  if [ ${count} -gt 9 ]; then
-                        log_failure_msg "To many downloaded FoundryVTT binaries, please do $0 clean and remove at least 1 old version."
-                        break
-                  fi
-
-                  FILE=$(basename "$2" | awk -F\? {'print $1'})
-                  # Validate the URL if contains ZIP file
-                  echo $2 | grep -E "/[^/]*\.zip\?verify=" >/dev/null 2>&1;
-
-                  # Check the exit code of the previous command
-                  if [ $? -eq 0 ]; then
-                        # The file is a ZIP file, proceed with downloading
-                        log_daemon_msg " Downloading ZIP file ${FILE} ..."
-                        curl -# -o "${VTT_HOME}/downloads/${FILE}" "$2"
-                        log_daemon_msg " Download completed."
-
-                        $0 extract ${VERSION}
-                  else
-                        # The file is not a ZIP file or has other extensions
-                        log_failure_msg -e "\nThe file is not a ZIP file or has other extensions. Please use TIMED URL for Linux/NodeJS. Aborting download."
-                  fi
-            else
-                  log_failure_msg "Version ${MAJOR_VER} not supported by vttctl."
-            fi
-        else
-            echo "Usage: $0 download \"Foundry VTT Linux/NodeJS download timed URL\"."
+        if [[ -z "${2:-}" ]]; then
+            log_failure_msg "Usage: $0 download <TIMED_URL>"
+            exit 1
         fi
+        download_foundry "${2:-}"
         ;;
   extract)
-      VERSION=$2
-      DEST="FoundryVTT"
-      TARGET="${VTT_HOME}/${DEST}/${VERSION}"
-      FILE="FoundryVTT-${VERSION}.zip"
-      rm -rf ${TARGET} >/dev/null 2>&1;
-      log_daemon_msg "Extracting ${FILE}"
-      log_daemon_msg " Destination ${TARGET}/"
-      ZIP_PATH=${VTT_HOME}/downloads/${FILE}
-      if [ -e $ZIP_PATH ]; then
-            unzip -qq -o $ZIP_PATH -d ${TARGET}/
-            VER=$(cat ${TARGET}/resources/app/package.json | jq -r '"\(.release.generation).\(.release.build)"')
-            cp ${VTT_HOME}/${DEST}/*.sh ${TARGET}
-            log_daemon_msg " ${FILE} contents extracted and ready to build."
-      else
-            log_failure_msg "${FILE} does not exists in downloads, please download the ZIP form foundryvtt.com."
-      fi
-      ;;
-  fix)
-        log_daemon_msg "Fixing permissions for Foundry VTT."
-        fixOwner
-        fixConfig
-        $0 reload
-        log_end_msg $?
-        exit 1   
+        if [[ -z "${2:-}" ]]; then
+            log_failure_msg "Usage: $0 extract <version>"
+            exit 1
+        fi
+        extract_foundry "${2:-}"
         ;;
   info)
-         log_begin_msg "Getting FoundryVTT info"
-         IS_RUNNING=$($0 status --json=true | jq -r '.running')
-         IS_INACTIVE=$($0 status --json=true | jq -r '.world')
-         if [[ $IS_RUNNING == "true" ]]; then
-            VERSION=$($0 status --json=true | jq -r '.version')
-            SUPPORT=$(isPlatformSupported ${LINUX_DISTRO} ${DISTRO_VERSION} ${CPU_ARCH})
-            if [[ ! ${IS_INACTIVE} == "inactive" ]]; then
-                  WORLD=$($0 status --json=true | jq -r .world)
-                  SYSTEM=$($0 status --json=true | jq -r .system)
-                  log_daemon_msg "Foundry VTT v${VERSION} is running."
-                  log_daemon_msg " System: ${SYSTEM}"
-                  log_daemon_msg " World: ${WORLD//-/ }"
-
-            else
-                  log_warning_msg "Foundry VTT v${VERSION} is running BUT world not active."
-            fi
-            log_daemon_msg " ----------------- System Info -----------------"
-            log_daemon_msg " Platform: ${LINUX_DISTRO} ${DISTRO_VERSION} ${CPU_ARCH} ${SUPPORT}."
-            log_daemon_msg " Network $ETHERNET config:"
-            log_daemon_msg "  Public IP: ${PUBLIC_IP}"
-            log_daemon_msg "  Internal IP: ${LOCAL_IP}"
-            log_daemon_msg "  Foundry VTT port: ${NGINX_PROD_PORT}/TCP"
-            log_daemon_msg "  Public URL: ${WEB_PROTO}://${HOSTNAME}.${DOMAIN}/"
-            true
-            log_end_msg $?
-            exit
-         elif [[ ${IS_RUNNING} == "error" ]]; then
-            log_failure_msg "Foundry VTT is not running."
-            false
-            log_end_msg $?
-            exit
-         fi
-      ;;
+        show_info
+        ;;
   logs)
-        if [[ -n $2 && $2 == "--live" ]]; then
-            liveLogs
+        if [[ "${2:-}" == "--live" ]]; then
+            VARS="${VARS}" TAG="${TAG}" FQDN="${FQDN}" docker compose -p ${PROD_PROJECT} -f "${DOCKER_COMPOSE_FILE}" logs -f
         else
-            getLogs
+            VARS="${VARS}" TAG="${TAG}" FQDN="${FQDN}" docker compose -p ${PROD_PROJECT} -f "${DOCKER_COMPOSE_FILE}" logs
         fi
-        exit 1
         ;;
   monitor)
-            CONT_NAME=$(docker container ls -a | grep vtt | grep app | grep prod | awk '{print $1}')
-            docker exec -it ${CONT_NAME} pm2 monit
-            exit 1
+        monitor_app
         ;;
-  validate)
-      log_begin_msg "Validating requirements ..."
-      if [ ! -d "${VTT_HOME}/backups" ]; then
-       mkdir -p ${VTT_HOME}/backups/FoundryVTT
-       if [ ! -f "${VTT_HOME}/backups/FoundryVTT/index.html" ]; then
-            echo "No available backups yet." > ${VTT_HOME}/backups/FoundryVTT/index.html
-       fi
-       mkdir -p ${VTT_HOME}/backups/volumes
-       mkdir -p ${VTT_HOME}/downloads/
-       echo "[]" > ${VTT_HOME}/backups/FoundryVTT/metadata.json
-      fi
-
-      commands=(basename
-                cat
-                curl
-                cp
-                date
-                docker
-                docker-compose
-                free
-                getent
-                grep
-                id
-                ip
-                jq
-                rm
-                python3
-                sed
-                sort
-                timedatectl
-                uname
-                unzip
-                wc
-                xargs)
-
-
-      for cmd in "${commands[@]}"; do
-            if [[ -z $(type -P "$cmd") ]]; then
-                  if [[ -z $(command -v "$cmd") ]]; then
-                        if ! alias | grep -wq $cmd ; then
-                              log_daemon_msg " - Command not found: ${cmd}"
-                              if [ "${cmd}" == "docker-compose" ]; then
-                                    log_daemon_msg " - If 'docker compose' is available, create an alias for docker-compose using docker compose."
-                                    echo "echo 'alias docker-compose=\"docker compose\"' >> ~/.bash_aliases"
-                              fi                       
-                              false
-                              log_end_msg $?
-                              exit
-                        fi
-                  fi
-            fi
-      done
-
-      
-
-
-      if [ ! -f ${ENV_FILE} ]; then
-            log_daemon_msg " - File .env does not exist, Generating ..."
-            sed '/^#/d; /^$/d' "${VTT_HOME}/dotenv.example" > "${ENV_FILE}"
-      else
-            log_daemon_msg " - File .env exists."
-      fi
-      log_end_msg $?
-      
+  reload)
+        reload_app
         ;;
-  start)
-        if [[ -n ${DEFAULT_VER} ]]; then
-            log_begin_msg "Starting ${DESC}" "${NAME} ${DEFAULT_VER}"
-            VARS=$(echo "FQDN=${FQDN} PROXY_PORT=${PUBLIC_PROD_PORT} UPNP=false" | base64)
-
-            TAG=${TAG} FQDN=${FQDN} VARS=${VARS} docker-compose -p ${PROD_PROJECT} -f ${VTT_HOME}/docker/docker-compose.yml up -d
-            if [ "${DEV_ENABLED}" == "true" ]; then
-                  docker-compose -p ${DEV_PROJECT} -f ${VTT_HOME}/docker/docker-compose-dev.yml up -d -e VARS=${VARS} -e TAG=${TAG}
-            fi
-            fixOwner
-            sleep 2
-            $0 info
-            log_end_msg $?
-         else
-             log_warning_msg "No default FoundryVTT version found."
-             $0 default
-             $0 start
-         fi
-        ;;
-  stop)
-        IS_RUNNING=$($0 status --json=true | jq -r '.running')
-        if [[ "${IS_RUNNING}" == "true" ]]; then
-            RUNNING_VERSION=$($0 status --json=true | jq -r .version)
-            log_daemon_msg "Stopping ${DESC}" "${NAME} ${RUNNING_VERSION}."   
-            stop
-        elif [[ "${IS_RUNNING}" == "false" ]]; then
-            log_daemon_msg "Stopping ${DESC}" "${NAME} ${DEFAULT_VERSION}."
-            stop
-        else
-            log_daemon_msg " Foundry VTT not running."
-        fi  
-        log_end_msg $?
-        exit
-    ;;
-
-
-  reload|force-reload)
-        log_daemon_msg "Reloading ${DESC} configuration files for" "${NAME}"
-        appReload
-        log_end_msg $?
-        ;;
-
   restart)
-        $0 stop
-        sleep 1
-        $0 start
-        exit 1
+        restart_services
         ;;
   restore)
-            # Enable extended globbing
-            shopt -s extglob
-
-            # Populate the file_array with .tar, .tar.gz, and .tar.bz2 files
-            file_array=()
-
-            # Iterate through matching files and append them to the array
-            for file in "$BACKUP_HOME"*.tar "$BACKUP_HOME"*.tar.gz "$BACKUP_HOME"*.tar.bz2; do
-                  if [ -f "$file" ]; then
-                        file_array+=("$file")
-                  fi
-            done
-            if [[ -z "$STY" && -z "$TMUX" ]]; then
-                  read -p "You are not running in screen or tmux. Do you want to continue? (y/n): " response
-                  case $response in
-                        [Yy]* ) ;;
-                        [Nn]* ) echo "Please use screen or tmux to run restore."; exit 1;;
-                        * ) echo "Invalid response. Please use screen or tmux to run restore."; exit 1;;
-                  esac
-            fi
-        log_begin_msg "Restoring up Foundry VTT."
-        log_daemon_msg " Existing backups in ${BACKUP_HOME}"
-        echo " "
-        echo " Choose version/date to restore ('0' to cancel):"
-        # Print a list of existing backups
-        OPT=""
-        while [[ $OPT != "0" ]]; do
-            for ((i=0; i<${#file_array[@]}; i++)); do
-                  filename=$(basename ${file_array[i]})
-
-                  version="${filename#foundry_userdata_}"   # Remove the prefix 'foundry_userdata_'
-                  version="${version%%-*}"  
-
-                  filedate="${filename#*-}"                  # Remove the prefix until the first '-'
-                  filedate="${filedate%%.*}"
-                  human_readable_date=$(date -d "$filedate" +"%b %d, %Y")
-                  echo " $((i+1))) $version - $human_readable_date"
-            done
-            read -p " Version and date to restore?: " OPT
-
-            # Choosing restore options, up to 9 available versions.
-            case ${OPT} in
-                  [1-9])
-                        count=${#file_array[@]}
-                        # Validate if OPT is within a valid range
-                        if [ $OPT -ge 0 ] && [ $OPT -le $count ]; then
-                              # Decrement the value of OPT by 1
-                              i=$((OPT - 1))
-
-                              # Get the value at the specified index (i)
-                              VER_RESTORE="${file_array[i]}"
-
-                              # Print the value
-                              BACKUP_FILE=$(basename "$VER_RESTORE")
-                              log_daemon_msg "Validating ${BACKUP_FILE} ..."
-                              directories=$(tar -tf ${VER_RESTORE} | grep -E '(/Logs/|/Config/|/Data/)' | awk -F/ '{print $2}' | sort -u)
-
-                              if echo "$directories" | grep -q "Config" && echo "$directories" | grep -q "Data" && echo "$directories" | grep -q "Logs"; then
-                                    log_daemon_msg " - Found valid FoundryVTT backup directory structure!"
-                                    log_daemon_msg "Validating FoundryVTT backup version ..."
-                                    FILE_DIAG=$(tar -tf ${VER_RESTORE} | grep diagnostics.json)
-                                    BACK_DIAG=$(tar -xOf ${VER_RESTORE} ${FILE_DIAG} | grep -a .)
-                                    BACKUP_GENERATION=$(echo ${BACK_DIAG}| jq -r '.foundry.generation')
-                                    BACKUP_BUILD=$(echo ${BACK_DIAG}| jq -r '.foundry.build')
-                                    BACKUP_DIAG_VER="${BACKUP_GENERATION}.${BACKUP_BUILD}"
-                                    log_daemon_msg " - v${BACKUP_DIAG_VER} in ${FILE_DIAG}"
-                                    STRIP=$(getParentDirectoriesToStrip ${VER_RESTORE})
-                                    prodBackupRestore ${VER_RESTORE} ${STRIP}
-                                    echo " "
-                                    echo "Restore completed."
-                                    RESTORED=true
-                                    break;
-                              else
-                                    log_failure_msg "Missing one or more: Config, Data, or Logs"
-                                    false
-                                    break;
-                              fi
-                        else
-                              log_failure_msg "${OPT} is an invalid option."
-                        fi
-                        ;;
-                  0)
-                        log_failure_msg "Canceled."
-                        false
-                        break
-                        ;;
-                  *)
-                        log_failure_msg "Invalid option."
-                        ;;                  
-            esac
-            if [[ ${RESTORED} == "true" ]]; then
-                  break
-            fi
-        done
-
-        log_end_msg $?
-        exit 1   
+        restore_backup
+        ;;
+  restore-tar)
+        if [[ -z "${2:-}" ]]; then
+            log_failure_msg "Usage: $0 restore-tar <path_to_tar_file>"
+            exit 1
+        fi
+        restore_from_tar "${2:-}"
         ;;
   restoredev)
-        log_daemon_msg "Restoring up Foundry VTT."
-        devLatestRestore
-        $0 reload
-        log_end_msg $?      
+        restore_dev_backup
         ;;
-
-
+  start)
+        start_services
+        ;;
   status)
-      if [[ -n $2 && $2 == "--json=true" ]]; then
-            json=$(getVersion)
-            if [[ ! -z "${json}" ]]; then
-                  IS_RUNNING=$(echo ${json} | jq -r .running)
-                  IS_ACTIVE=$(echo ${json} | jq -r .active)
-                  VERSION=$(echo ${json} | jq -r '.version')
-
-                  if [[ ${IS_RUNNING} == "null" && ${IS_ACTIVE} == "true" ]]; then
-                        RUNNING="true"
-                        VERSION=$(echo ${json} | jq -r '.version')
-                        VTTWORLD=$(echo ${json} | jq -r '.world')
-                        VTTSYSTEM=$(echo ${json} | jq -r '.system')
-                        SYSTEM_VERSION=$(echo ${json} | jq -r '.systemVersion')
-                        CURRENT_STATUS="true"
-                  elif [[ ${IS_ACTIVE} == "false" ]]; then
-                        CURRENT_STATUS="inactive"
-                  elif [[ ! ${IS_RUNNING} == "false" ]]; then
-                        CURRENT_STATUS="error"
-                  fi
-
-                  case ${CURRENT_STATUS} in
-                        true)
-                              echo "{ \"running\": ${RUNNING}, \"version\": \"${VERSION}\", \"world\": \"${VTTWORLD}\", \"system\": \"${VTTSYSTEM}\"}"
-                              ;;
-                        inactive)
-                              echo "{ \"running\": true, \"world\": \"inactive\", \"version\": \"${VERSION}\" }"
-                              ;;
-                        false)
-                              echo "{ \"running\": false }"
-                              ;;
-                        *)
-                              http_code=$(echo ${json} | jq -r '.http')
-                              echo "{ \"running\": \"error\", \"http\": ${http_code} }"
-                              ;;
-                  esac
-            else
-                  log_daemon_msg "Foundry VTT v${DEFAULT_VER} enabled"
-                  $0 info
-            fi
-      else
-            log_daemon_msg "Foundry VTT v${DEFAULT_VER} enabled"
-            $0 info
-      fi
-      
-      ;;
-
+        if [[ "${2:-}" == "--json=true" ]]; then
+            get_status_json
+        else
+            get_status
+        fi
+        ;;
+  stop)
+        stop_services
+        ;;
+  upgrade)
+        if [[ -z "${2:-}" ]]; then
+            log_failure_msg "Usage: $0 upgrade <version>"
+            exit 1
+        fi
+        upgrade_version "${2:-}"
+        ;;
+  validate)
+        validate_setup
+        ;;
   web)
       getWebStatus
         ;;
+  wizard)
+      run_config_wizard
+      ;;
   *)
-        log_failure_msg "Usage: $0 {start|stop|logs|clean|cleanup|build|status|monitor|restart|reload|force-reload}"
+        log_failure_msg "Usage: $0 {start|stop|logs|clean|cleanup|build|status|monitor|restart|reload|force-reload|wizard|upgrade|restore-tar|help}"
+        log_failure_msg "Run '$0 help' for detailed usage and options."
         exit 1
         ;;
 esac
 
-exit
-
-
-
+exit 0

@@ -26,3 +26,9 @@ DEV_ENABLED=false
 
 # Backup refresh interval for the backup listing page (in milliseconds)
 # BACKUP_REFRESH=300000
+# Default Timezone
+TIMEZONE=UTC
+
+# FoundryVTT user UID and GID (default 3000:3000)
+FOUNDRY_UID=3000
+FOUNDRY_GID=3000
