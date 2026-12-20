@@ -18,6 +18,7 @@ var cases = []Data{
 	{Major: 11, FullVersion: "11.315", NodeJS: "18.x.x", Alpine: "3.18"},
 	{Major: 12, FullVersion: "12.331", NodeJS: "20.x.x", Alpine: "3.20"},
 	{Major: 13, FullVersion: "13.346", NodeJS: "22.x.x", Alpine: "3.22"},
+	{Major: 14, FullVersion: "14.371", NodeJS: "24.x.x", Alpine: "3.24"},
 }
 
 func render(t *testing.T, d Data) string {
@@ -60,6 +61,9 @@ func beforeFinalRun(s string) string {
 
 func TestDockerfileMatchesJinja(t *testing.T) {
 	for _, d := range cases {
+		if d.Major > 13 {
+			continue // released after the Jinja2 renderer was removed
+		}
 		got := render(t, d)
 		want, err := os.ReadFile(filepath.Join("testdata", "jinja", "Dockerfile."+strconv.Itoa(d.Major)))
 		if err != nil {
@@ -79,7 +83,7 @@ func TestUpdatePatches(t *testing.T) {
 			t.Errorf("v%d: en.json patch present=%v", d.Major, has)
 		}
 		// Restores the v11 setup-menu.hbs patch lost in commit f286639.
-		// v13 renders the update button from update-notes.hbs.
+		// v13 and v14 render the update button from update-notes.hbs.
 		if has := strings.Contains(final, "setup-menu.hbs") && strings.Contains(final, "update-notes.hbs"); has != (d.Major >= 11) {
 			t.Errorf("v%d: update button patch present=%v", d.Major, has)
 		}

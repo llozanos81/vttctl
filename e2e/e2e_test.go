@@ -61,6 +61,7 @@ func TestEndToEnd(t *testing.T) {
 		first := rels[0]
 		e.stage(first)
 		e.ok("build", first.Version)
+		e.mustDocker("builder", "prune", "-af")
 		if !strings.Contains(e.ok("config"), "DEFAULT_VER="+first.Version) {
 			t.Error("first build did not set DEFAULT_VER")
 		}
@@ -84,6 +85,8 @@ func TestEndToEnd(t *testing.T) {
 		for _, r := range rels[1:] {
 			e.stage(r)
 			out := e.ok("-y", "upgrade", r.Version)
+			// Real releases are large: drop the build cache after each build.
+			e.mustDocker("builder", "prune", "-af")
 			if !strings.Contains(out, r.Version) {
 				t.Errorf("upgrade %s output:\n%s", r.Version, out)
 			}
@@ -91,8 +94,8 @@ func TestEndToEnd(t *testing.T) {
 			if got := strings.TrimSpace(e.appExec(worldSum)); got != worldMD5 {
 				t.Fatalf("world data changed by the upgrade %s -> %s: %s != %s", prev.Version, r.Version, got, worldMD5)
 			}
-			if r.Major >= 11 && !r.Real {
-				patched := e.appExec("cat /home/foundry/vtt/resources/app/templates/setup/setup-menu.hbs /home/foundry/vtt/templates/setup/update-notes.hbs 2>/dev/null || true")
+			if r.Major >= 11 {
+				patched := e.appExec("cat /home/foundry/vtt/resources/app/templates/setup/setup-menu.hbs /home/foundry/vtt/resources/app/templates/setup/update-notes.hbs /home/foundry/vtt/templates/setup/setup-menu.hbs /home/foundry/vtt/templates/setup/update-notes.hbs 2>/dev/null || true")
 				if strings.Contains(patched, `data-action="update"`) {
 					t.Errorf("v%d: update button not disabled:\n%s", r.Major, patched)
 				}

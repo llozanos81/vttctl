@@ -29,7 +29,8 @@ type release struct {
 // fakeMain is a tiny FoundryVTT stand-in: it serves /api/status like the
 // real server and records each start in the user-data volume.
 const fakeMain = `const http = require("http"), fs = require("fs"), path = require("path");
-const version = require("./package.json").version.split(".").slice(0, 2).join(".");
+const { release } = require("./package.json");
+const version = release.generation + "." + release.build;
 let dataPath = "/home/foundry/userdata";
 for (const a of process.argv) if (a.startsWith("--dataPath=")) dataPath = a.slice(11);
 fs.mkdirSync(path.join(dataPath, "Logs"), { recursive: true });
@@ -58,8 +59,15 @@ func fakeZip(t *testing.T, dir, version string, major int) string {
 	if major >= 13 {
 		app = ""
 	}
+	// Like the real v9 release, "version" may omit the build number; the
+	// release block carries it.
+	pkgVersion := version + ".0"
+	if major == 9 {
+		pkgVersion = "9.0.0"
+	}
+	build := strings.SplitN(version, ".", 2)[1]
 	files := map[string]string{
-		app + "package.json":                     fmt.Sprintf(`{"name":"foundryvtt","version":"%s.0","main":"main.js"}`, version),
+		app + "package.json":                     fmt.Sprintf(`{"name":"foundryvtt","version":"%s","release":{"generation":%d,"build":%s},"main":"main.js"}`, pkgVersion, major, build),
 		app + "main.js":                          fakeMain,
 		app + "license.html":                     "<html></html>",
 		app + "templates/setup/setup-menu.hbs":   `<button data-action="update" data-tooltip="Update"></button>`,
@@ -184,10 +192,15 @@ func contains(xs []int, x int) bool {
 	return false
 }
 
-// stage copies a release zip into downloads/ and extracts it with vttctl.
+// stage links (or copies) a release zip into downloads/ and extracts it
+// with vttctl. Linking saves disk space with real, large releases.
 func (e *env) stage(r release) {
 	e.t.Helper()
 	dst := filepath.Join(e.home, "downloads", filepath.Base(r.Zip))
+	if os.Link(r.Zip, dst) == nil {
+		e.ok("extract", r.Version)
+		return
+	}
 	in, err := os.Open(r.Zip)
 	if err != nil {
 		e.t.Fatal(err)

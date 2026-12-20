@@ -11,7 +11,7 @@ description: How FoundryVTT works inside the vttctl Docker stack - release types
   The zip is the Node.js app:
   - v9–v12: `resources/app/main.js`, with `package.json` under
     `resources/app/`;
-  - v13: `main.js` at the root.
+  - v13 and v14: `main.js` at the root.
 
   The Windows (`.exe`) and macOS (`.app`) builds are rejected. The Electron
   "Linux" build is accepted: vttctl copies its `resources/app/package.json`
@@ -21,7 +21,7 @@ description: How FoundryVTT works inside the vttctl Docker stack - release types
 - Version strings are `<major>.<build>` (`11.315`, `13.346`). vttctl
   normalizes `13.346.0` to `13.346`. The zip name is
   `FoundryVTT[-Node|-Linux]-<version>.zip`.
-- Generation names: v9, v10, v11, v12 and v13. Each major changes the data
+- Generation names: v9, v10, v11, v12, v13 and v14. Each major changes the data
   format. Worlds migrate forward when first opened in a newer major, and
   never go back. **Take a backup before switching majors.**
 
@@ -37,6 +37,7 @@ before supporting a new major.
 | 11 | 18.x | 3.18 |
 | 12 | 20.x | 3.20 |
 | 13 | 22.x | 3.22 |
+| 14 | 24.x (needs ≥ 24.22.3) | 3.24 |
 
 Do not run `npm install -g npm@latest` in the image. New npm releases
 require newer Node versions and break older majors.

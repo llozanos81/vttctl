@@ -17,6 +17,7 @@ existing install, run `vttctl migrate --from <old checkout>`.
   and published with `checksums.txt` by GitHub Actions on every `v*` tag.
 - `install.sh` one-line installer that verifies the SHA-256 checksum.
 - Ubuntu 26.04 support.
+- FoundryVTT v14 support (Node.js 24 on Alpine 3.24).
 - `~/.vttctl` home directory (override with `--home` or `VTTCTL_HOME`) for
   `.env`, downloads, extracted releases, backups and the Compose files.
 - `vttctl migrate --from <dir>`, which moves data from a `vttctl.sh`
@@ -69,6 +70,9 @@ existing install, run `vttctl migrate --from <old checkout>`.
 
 ### Fixed
 
+- FoundryVTT 9.280 zips were rejected: their `package.json` says
+  `"version": "9.0.0"`. The version now comes from `release.generation` and
+  `release.build` when present.
 - `validate`, `monitor`, `reload` and `restoredev` called functions that did
   not exist, so a fresh install failed immediately.
 - `backup` aborted with "unbound variable", treated `"false"` as true, and

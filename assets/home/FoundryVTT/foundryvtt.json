@@ -24,6 +24,11 @@
         "version": "13.xxx",
         "nodejs": "22.x.x",
         "alpine": "3.22"
+      },
+      {
+        "version": "14.xxx",
+        "nodejs": "24.x.x",
+        "alpine": "3.24"
       }
     ]
   }

@@ -1,7 +1,7 @@
 # vttctl
 
 ![Platforms](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-blue)
-![FoundryVTT](https://img.shields.io/badge/FoundryVTT-v9%20%E2%80%93%20v13-orange)
+![FoundryVTT](https://img.shields.io/badge/FoundryVTT-v9%20%E2%80%93%20v14-orange)
 
 `vttctl` installs and runs [FoundryVTT](https://foundryvtt.com) on a Linux
 server with Docker. It is a single static binary. It downloads a FoundryVTT
@@ -286,7 +286,7 @@ make dist          # dist/vttctl_linux_{amd64,arm64} + checksums.txt
 never touches the host's containers. It then:
 
 1. installs FoundryVTT;
-2. upgrades through every supported major (9 → 13), checking that world
+2. upgrades through every supported major (9 → 14), checking that world
    data survives each step;
 3. exercises backups and restores;
 4. drives the `/admin` API, including a resumable upload and a restore.
