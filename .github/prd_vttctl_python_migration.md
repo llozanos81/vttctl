@@ -1,3 +1,7 @@
+> **Superseded.** The Python migration described here was abandoned for a Go
+> rewrite. See [docs/adr/0001-go-rewrite.md](../docs/adr/0001-go-rewrite.md).
+> This document is kept for history only.
+
 # Product Requirements Document: vttctl.py
 
 ## 1. Introduction
