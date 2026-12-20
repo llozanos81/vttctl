@@ -25,10 +25,15 @@ type Release struct {
 type packageJSON struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	Release struct {
+		Generation int `json:"generation"`
+		Build      int `json:"build"`
+	} `json:"release"`
 }
 
 // ParsePackageJSON validates FoundryVTT's package.json and returns the
-// normalized version.
+// normalized version. The release block wins over "version": v9 ships
+// "version": "9.0.0" with the build number only in release.build.
 func ParsePackageJSON(data []byte) (string, error) {
 	var p packageJSON
 	if err := json.Unmarshal(data, &p); err != nil {
@@ -36,6 +41,9 @@ func ParsePackageJSON(data []byte) (string, error) {
 	}
 	if !strings.Contains(strings.ToLower(p.Name), "foundry") {
 		return "", fmt.Errorf("package.json name %q is not FoundryVTT", p.Name)
+	}
+	if p.Release.Generation > 0 && p.Release.Build > 0 {
+		return Normalize(fmt.Sprintf("%d.%d", p.Release.Generation, p.Release.Build))
 	}
 	if p.Version == "" {
 		return "", errors.New("package.json has no version")

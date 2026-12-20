@@ -172,3 +172,17 @@ func TestShippedCompatTable(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePackageJSONUsesReleaseBlock(t *testing.T) {
+	for body, want := range map[string]string{
+		// Real v9.280: "version" carries no build number.
+		`{"name":"foundryvtt","version":"9.0.0","release":{"generation":9,"build":280}}`:     "9.280",
+		`{"name":"foundryvtt","version":"14.371.0","release":{"generation":14,"build":371}}`: "14.371",
+		`{"name":"foundryvtt","version":"13.346.0"}`:                                         "13.346",
+	} {
+		got, err := ParsePackageJSON([]byte(body))
+		if err != nil || got != want {
+			t.Errorf("ParsePackageJSON(%s) = %q, %v; want %q", body, got, err, want)
+		}
+	}
+}
