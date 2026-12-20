@@ -7,19 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+vttctl is rewritten in Go and ships as one static binary per architecture.
+The `.env` keys, Docker names and backup file names are unchanged. To move an
+existing install, run `vttctl migrate --from <old checkout>`.
+
 ### Added
 
-- Initial project structure for Python migration of vttctl.
-- Basic directory layout for CLI, services, utils, models, and tests.
-- Initial `requirements.txt`, `.gitignore`, and `CHANGELOG.md`.
-- Basic CLI structure using Click, including a main command group and a `--version` option.
-- Entry point script `vttctl.py`.
-- `vttctl.services.config_manager`: Manages application settings using Pydantic and .env files.
-- `vttctl.utils.logging`: Provides colored console logging using Python's `logging` and `rich`.
-- `vttctl.utils.system`: Offers system utilities for shell command execution and OS/network information.
-- Added `psutil` to `requirements.txt` for system information.
-- Unit tests for basic CLI structure (`tests/cli/test_main.py`).
-- Unit tests for `ConfigManager` (`tests/services/test_config_manager.py`).
-- Unit tests for logging utilities (`tests/utils/test_logging.py`).
-- Unit tests for `SystemUtils` (`tests/utils/test_system.py`).
-- Added `run_tests.sh` script for executing unit tests with pytest.
+- Single static `vttctl` binary for `linux/amd64` and `linux/arm64`, built
+  and published with `checksums.txt` by GitHub Actions on every `v*` tag.
+- `install.sh` one-line installer that verifies the SHA-256 checksum.
+- Ubuntu 26.04 support.
+- `~/.vttctl` home directory (override with `--home` or `VTTCTL_HOME`) for
+  `.env`, downloads, extracted releases, backups and the Compose files.
+- `vttctl migrate --from <dir>`, which moves data from a `vttctl.sh`
+  checkout into `~/.vttctl`.
+- HTTP basic auth on `/backups`. A random password is generated on first
+  use; change it with `vttctl backup password`.
+- An `.md5` file next to each backup, and an MD5 column on the backups page.
+- `vttctl backup --stop`, for a consistent backup taken while FoundryVTT is
+  stopped.
+- `vttctl backup list` and `vttctl version`.
+- Shell completion for bash, zsh and fish (`vttctl completion`).
+- `-y/--yes`, so every command can run from scripts and cron.
+- FoundryVTT v12 entry in `foundryvtt.json` (Node 20, Alpine 3.20).
+- Claude Code skills for operating vttctl and FoundryVTT
+  (`.claude/skills/`).
+- `AGENTS.md` and `CLAUDE.md` with guidance for coding agents.
+
+### Changed
+
+- Every command is reimplemented in Go. The tool now needs only Docker with
+  the Compose v2 plugin. Python, Jinja2, jq, unzip, bash and the Compose v1
+  binary are no longer needed.
+- Backups are written to a `.partial` file and renamed when complete, so an
+  interrupted backup never looks valid. tmux and screen are no longer
+  needed.
+- Restores detect the archive layout (plain, `./`-prefixed or nested), run
+  in a throwaway container, and set ownership to
+  `FOUNDRY_UID:FOUNDRY_GID`.
+- The Compose files and nginx config are built into the binary and rewritten
+  on `validate`, `build` and `start`.
+- The default `NGINX_PROD_PORT` is 30000 everywhere.
+- `.env` may contain comments and quoted values.
+- `vttctl.sh` is now a shim that runs the installed binary.
+
+### Fixed
+
+- `validate`, `monitor`, `reload` and `restoredev` called functions that did
+  not exist, so a fresh install failed immediately.
+- `backup` aborted with "unbound variable", treated `"false"` as true, and
+  `backup --cleanup` called the wrong function.
+- A missing `HOSTNAME` no longer falls back to the machine's hostname.
+- The container now runs as `FOUNDRY_UID:FOUNDRY_GID` instead of a
+  hardcoded `3000:3000`.
+- `PROXY_PORT` is now passed to the container (from `PUBLIC_PROD_PORT`), and
+  `TIMEZONE` is now passed to image builds.
+- v12 releases were skipped by `build`.
+- Images for v9–v11 copied the whole build context, and `npm@latest` broke
+  every build older than v13.
+- The FoundryVTT update button is disabled again on v11 and newer.
+- `clean --all` now removes the user data volume, after confirmation.
+
+### Removed
+
+- The bash implementation (`src/`) and its bats tests.
+- The Python Phase 1 package (`vttctl/`, `tests/`, `requirements.txt`) and
+  the Python template renderer.
+- Unused Handlebars backup templates (`FoundryVTT/templates/*.hbs`).
+- `.github/copilot-instructions.md`, which `AGENTS.md` replaces.
+
+### Security
+
+- No command builds a shell string. Docker is always called with an
+  argument list, so file names and versions cannot inject commands.
+- Zip extraction rejects absolute paths, `..` entries and symlinks that
+  point outside the target directory.
+- `cleanup --all` no longer runs `docker system prune`, so it cannot remove
+  other projects' resources.
+- Timed download URLs are never printed or logged.

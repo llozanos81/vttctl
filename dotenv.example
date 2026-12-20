@@ -1,34 +1,34 @@
-# Remove all comments for .env
-#
-# Domain and Hostname
-HOSTNAME=your_hostname
-DOMAIN=your_domain.com
+# vttctl configuration. Copy to ~/.vttctl/.env, or let `vttctl validate`
+# (or `vttctl wizard`) create it. Comments and blank lines are allowed.
 
-# SSL Configuration
+# Public name of the server. The FQDN is HOSTNAME.DOMAIN; leave HOSTNAME
+# empty to serve the bare DOMAIN.
+HOSTNAME=vtt
+DOMAIN=localhost
+
+# Set to true when HTTPS is terminated in front of nginx (another proxy or
+# load balancer). Public URLs then use https.
 SSL_ENABLED=false
 
-# Port Configuration
-NGINX_PROD_PORT=80
-# PUBLIC_PROD_PORT is often the same as NGINX_PROD_PORT if not behind another reverse proxy
-PUBLIC_PROD_PORT=80
-NGINX_DEV_PORT=8080
+# Host port nginx listens on.
+NGINX_PROD_PORT=30000
+# Port users reach from outside. Same as NGINX_PROD_PORT unless another
+# reverse proxy sits in front (for example 443).
+PUBLIC_PROD_PORT=30000
+# Host port of the optional development instance.
+NGINX_DEV_PORT=9043
 
-# Default FoundryVTT version
-# Example: DEFAULT_VER=11.315
+# FoundryVTT version started by `vttctl start`. `vttctl build` fills it in
+# the first time; change it with `vttctl default <version>`.
 DEFAULT_VER=
 
-# Development Environment
+# Start a second, development instance with its own data volume.
 DEV_ENABLED=false
 
-# User and Group ID for Docker volumes (usually not needed to be set manually here, script might determine)
-# UID=1000
-# GID=1000
-
-# Backup refresh interval for the backup listing page (in milliseconds)
-# BACKUP_REFRESH=300000
-# Default Timezone
+# Timezone baked into the image (tz database name).
 TIMEZONE=UTC
 
-# FoundryVTT user UID and GID (default 3000:3000)
+# UID and GID FoundryVTT runs as inside the container. Restores chown the
+# user data to these IDs.
 FOUNDRY_UID=3000
 FOUNDRY_GID=3000
