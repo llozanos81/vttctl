@@ -1,0 +1,40 @@
+name: Release
+
+# Push a tag such as v1.0.0 to publish static binaries for linux/amd64 and
+# linux/arm64 with a checksums file. install.sh downloads these assets.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test -race ./...
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Build
+        run: make dist VERSION="${GITHUB_REF_NAME}"
+      - name: Smoke test both binaries
+        run: |
+          ./dist/vttctl_linux_amd64 version | grep -F "${GITHUB_REF_NAME}"
+          docker run --rm --platform linux/arm64 -v "$PWD/dist:/dist:ro" alpine:3.22 /dist/vttctl_linux_arm64 version | grep -F "${GITHUB_REF_NAME}"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "vttctl ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --verify-tag

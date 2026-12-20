@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
+      - name: Vet
+        run: go vet ./...
+      - name: Unit tests
+        run: go test -race -coverprofile=coverage.out -coverpkg=./internal/... ./...
+      - name: Coverage
+        run: go tool cover -func=coverage.out | tail -1
+      - name: Integration tests (Docker, throwaway volumes)
+        run: go test -tags integration ./internal/backup
+      - name: Command reference is up to date
+        run: go run ./cmd/vttctl docs | diff -u docs/commands.md - || (echo "Run: make docs"; exit 1)
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.16.0
+
+  build:
+    needs: [test, lint]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Build linux/amd64 and linux/arm64
+        run: make dist
+      - name: Smoke test both binaries
+        run: |
+          ./dist/vttctl_linux_amd64 version
+          docker run --rm --platform linux/arm64 -v "$PWD/dist:/dist:ro" alpine:3.22 /dist/vttctl_linux_arm64 version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vttctl-binaries
+          path: dist/
+          retention-days: 14
