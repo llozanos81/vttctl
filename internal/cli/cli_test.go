@@ -1,0 +1,407 @@
+package cli
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/llozanos81/vttctl/internal/execx"
+	"github.com/llozanos81/vttctl/internal/prompt"
+)
+
+type harness struct {
+	app    *App
+	fake   *execx.Fake
+	home   string
+	stdout *bytes.Buffer
+	stderr *bytes.Buffer
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	h := &harness{fake: execx.NewFake(), home: filepath.Join(t.TempDir(), ".vttctl"), stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	h.app = &App{
+		Runner: h.fake, HTTP: http.DefaultClient, Stdin: strings.NewReader(""),
+		Stdout: h.stdout, Stderr: h.stderr, Version: "1.0.0-test",
+		Now:       func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+		StatusURL: "http://127.0.0.1:1/api/status", // unreachable unless a test overrides it
+	}
+	return h
+}
+
+func (h *harness) run(args ...string) error {
+	root := NewRootCmd(h.app)
+	root.SetArgs(append([]string{"--home", h.home}, args...))
+	return root.ExecuteContext(context.Background())
+}
+
+func (h *harness) writeEnv(t *testing.T, content string) {
+	t.Helper()
+	os.MkdirAll(h.home, 0o755)
+	if err := os.WriteFile(filepath.Join(h.home, ".env"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *harness) mustFind(t *testing.T, prefix string) execx.Call {
+	t.Helper()
+	c, ok := h.fake.Find(prefix)
+	if !ok {
+		t.Fatalf("command %q not run; ran:\n%s", prefix, strings.Join(h.fake.Commands(), "\n"))
+	}
+	return c
+}
+
+func envValue(env []string, key string) string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, key+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func TestValidateFreshHost(t *testing.T) {
+	h := newHarness(t)
+	h.fake.On("docker volume inspect", execx.Response{Err: errors.New("no such volume")})
+	h.fake.On("docker network inspect", execx.Response{Err: errors.New("no such network")})
+	h.fake.On("docker version", execx.Response{Stdout: "29.4.2\n"})
+	h.fake.On("docker compose version", execx.Response{Stdout: "5.1.3\n"})
+	if err := h.run("validate"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	for _, f := range []string{".env", "docker/docker-compose.yml", "docker/nginx/backups.htpasswd", "FoundryVTT/docker-entrypoint.sh", "backups/FoundryVTT/native", "downloads"} {
+		if _, err := os.Stat(filepath.Join(h.home, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	h.mustFind(t, "docker volume create foundryvtt_UserData")
+	h.mustFind(t, "docker network create frontend")
+	if !strings.Contains(h.stderr.String(), "Backups page login created: user admin, password ") {
+		t.Errorf("password not shown:\n%s", h.stderr)
+	}
+}
+
+func TestValidateReportsMissingDocker(t *testing.T) {
+	h := newHarness(t)
+	h.fake.Missing["docker"] = true
+	if err := h.run("validate"); err == nil || !strings.Contains(h.stderr.String(), "docs.docker.com") {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+}
+
+func TestCommandsRequireEnv(t *testing.T) {
+	h := newHarness(t)
+	err := h.run("start")
+	if err == nil || !strings.Contains(err.Error(), "vttctl validate") {
+		t.Fatalf("got %v", err)
+	}
+	if len(h.fake.Calls) != 0 {
+		t.Errorf("docker called: %v", h.fake.Commands())
+	}
+}
+
+func TestStart(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=13.346\nHOSTNAME=vtt\nDOMAIN=example.com\nPUBLIC_PROD_PORT=443\nSSL_ENABLED=true\nFOUNDRY_UID=3100\n")
+	if err := h.run("start"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	compose := filepath.Join(h.home, "docker", "docker-compose.yml")
+	c := h.mustFind(t, "docker compose -p foundryvtt_prod -f "+compose+" up -d --remove-orphans")
+	vars, _ := base64.StdEncoding.DecodeString(envValue(c.Cmd.Env, "VARS"))
+	if string(vars) != "FQDN=vtt.example.com\nPROXY_PORT=443\nUPNP=false\n" {
+		t.Errorf("VARS=%q", vars)
+	}
+	if envValue(c.Cmd.Env, "TAG") != "13.346" || envValue(c.Cmd.Env, "FOUNDRY_UID") != "3100" {
+		t.Errorf("env %v", c.Cmd.Env)
+	}
+	if _, ok := h.fake.Find("docker compose -p foundryvtt_dev"); ok {
+		t.Error("dev started without DEV_ENABLED")
+	}
+	if !strings.Contains(h.stderr.String(), "https://vtt.example.com") {
+		t.Errorf("URL not printed:\n%s", h.stderr)
+	}
+}
+
+func TestStartNeedsImage(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	h.fake.On("docker image inspect", execx.Response{Err: errors.New("no such image")})
+	if err := h.run("start"); err == nil || !strings.Contains(err.Error(), "vttctl build 13.346") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestBuildRendersAndSetsDefault(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "TIMEZONE=America/Mexico_City\n")
+	os.MkdirAll(filepath.Join(h.home, "FoundryVTT", "13.346"), 0o755)
+	os.MkdirAll(filepath.Join(h.home, "FoundryVTT", "8.100"), 0o755) // unsupported major: ignored
+	h.fake.On("docker image inspect", execx.Response{Err: errors.New("no such image")})
+	if err := h.run("build", "13.346"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	ctx := filepath.Join(h.home, "FoundryVTT")
+	want := "docker build --build-arg BUILD_VER=13.346 --build-arg FOUNDRY_GID=3000 --build-arg FOUNDRY_UID=3000 --build-arg TIMEZONE=America/Mexico_City -f " +
+		filepath.Join(ctx, "Dockerfile") + " -t foundryvtt:13.346 " + ctx
+	h.mustFind(t, want)
+	df, _ := os.ReadFile(filepath.Join(ctx, "Dockerfile"))
+	if !strings.Contains(string(df), "FROM alpine:3.22") {
+		t.Errorf("Dockerfile:\n%s", df)
+	}
+	ignore, _ := os.ReadFile(filepath.Join(ctx, ".dockerignore"))
+	if !strings.Contains(string(ignore), "!13.346") {
+		t.Errorf(".dockerignore: %s", ignore)
+	}
+	env, _ := os.ReadFile(filepath.Join(h.home, ".env"))
+	if !strings.Contains(string(env), "DEFAULT_VER=13.346") || !strings.Contains(string(env), "TIMEZONE=America/Mexico_City") {
+		t.Errorf(".env: %s", env)
+	}
+	if err := h.run("build", "8.100"); err == nil {
+		t.Error("unsupported version built")
+	}
+}
+
+func TestBuildWithoutVersionNeedsTerminal(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "")
+	os.MkdirAll(filepath.Join(h.home, "FoundryVTT", "13.346"), 0o755)
+	h.run("validate") // writes foundryvtt.json
+	if err := h.run("build"); err == nil || !strings.Contains(err.Error(), "as an argument") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestStatusJSON(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"active":false,"version":"13.346","world":null,"system":null}`)
+	}))
+	defer srv.Close()
+	h.app.StatusURL = srv.URL
+	if err := h.run("status", "--json=true"); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"running":"ok","http":200,"active":false,"version":"13.346","world":null,"system":null,"systemVersion":null,"timestamp":"2026-01-02T03:04:05Z"}` + "\n"
+	if h.stdout.String() != want {
+		t.Errorf("got %s", h.stdout)
+	}
+	h.stdout.Reset()
+	if err := h.run("info"); err != nil || !strings.Contains(h.stderr.String(), "no world is active") {
+		t.Errorf("info: %v\n%s", err, h.stderr)
+	}
+}
+
+func tarBytes(t *testing.T, names ...string) string {
+	t.Helper()
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for _, n := range names {
+		tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Typeflag: tar.TypeReg})
+	}
+	tw.Close()
+	return b.String()
+}
+
+func TestBackupThenRestore(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	h.fake.On("docker run --rm -v foundryvtt_UserData:/source:ro", execx.Response{Stdout: tarBytes(t, "source/Data/worlds/x.db")})
+	if err := h.run("backup"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	dir := filepath.Join(h.home, "backups", "FoundryVTT")
+	for _, f := range []string{"foundry_userdata_13.346-20260102.tar", "foundry_userdata_13.346-20260102.tar.md5", "metadata.json", "index.html"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Error(err)
+		}
+	}
+
+	// Restore with --yes picks the latest backup and stops/starts the app.
+	h.fake.On("docker ps --filter label=com.docker.compose.project=foundryvtt_prod --filter label=com.docker.compose.service=app", execx.Response{Stdout: "abc123\n"})
+	before := len(h.fake.Calls)
+	if err := h.run("restore", "-y"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	var got []string
+	for _, c := range h.fake.Commands()[before:] {
+		if strings.Contains(c, " stop app") || strings.Contains(c, " start app") || strings.Contains(c, "tar -xf") || strings.Contains(c, "chown") {
+			got = append(got, c[strings.LastIndex(c, " -f ")+1:])
+		}
+	}
+	if len(got) != 4 || !strings.HasSuffix(got[0], "stop app") || !strings.Contains(got[1], "--strip-components=1") ||
+		!strings.Contains(got[2], "chown -R 3000:3000 /source") || !strings.HasSuffix(got[3], "start app") {
+		t.Errorf("restore sequence:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestBackupStopRestartsEvenOnFailure(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	h.fake.On("docker ps", execx.Response{Stdout: "abc123\n"})
+	h.fake.On("docker run", execx.Response{Err: errors.New("disk full")})
+	if err := h.run("backup", "--stop"); err == nil {
+		t.Fatal("expected error")
+	}
+	h.mustFind(t, "docker compose -p foundryvtt_prod -f "+filepath.Join(h.home, "docker", "docker-compose.yml")+" start app")
+}
+
+func TestDestructiveCommandsNeedConfirmation(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "")
+	err := h.run("clean", "--all")
+	if !errors.Is(err, prompt.ErrNotInteractive) {
+		t.Fatalf("got %v", err)
+	}
+	if len(h.fake.Calls) != 0 {
+		t.Fatalf("ran without confirmation: %v", h.fake.Commands())
+	}
+	if err := h.run("clean", "--all", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	h.mustFind(t, "docker volume rm foundryvtt_UserData")
+}
+
+func TestBackupCleanupByName(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "")
+	dir := filepath.Join(h.home, "backups", "FoundryVTT")
+	os.MkdirAll(dir, 0o755)
+	for _, n := range []string{"foundry_userdata_13.346-20260101.tar", "foundry_userdata_13.346-20260102.tar"} {
+		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644)
+	}
+	if err := h.run("backup", "--cleanup", "foundry_userdata_13.346-20260101.tar", "-y"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "foundry_userdata_13.346-20260101.tar")); !os.IsNotExist(err) {
+		t.Error("not deleted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "foundry_userdata_13.346-20260102.tar")); err != nil {
+		t.Error(err)
+	}
+	if err := h.run("backup", "--cleanup", "nope.tar", "-y"); err == nil {
+		t.Error("unknown backup accepted")
+	}
+}
+
+func releaseZip(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for name, body := range map[string]string{
+		"package.json": `{"name":"foundryvtt","version":"13.346.0"}`,
+		"main.js":      "//",
+		"client/x.js":  "//",
+	} {
+		w, _ := zw.Create(name)
+		w.Write([]byte(body))
+	}
+	zw.Close()
+	return b.Bytes()
+}
+
+func TestDownloadExtractsAndHidesToken(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "")
+	zipData := releaseZip(t)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("verify") != "SECRET-TOKEN" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Write(zipData)
+	}))
+	defer srv.Close()
+	h.app.HTTP = srv.Client()
+	if err := h.run("download", srv.URL+"/releases/download?verify=SECRET-TOKEN"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	for _, f := range []string{"downloads/FoundryVTT-Node-13.346.zip", "FoundryVTT/13.346/package.json", "FoundryVTT/13.346/topdirsize.sh"} {
+		if _, err := os.Stat(filepath.Join(h.home, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	if strings.Contains(h.stderr.String(), "SECRET-TOKEN") {
+		t.Errorf("token logged:\n%s", h.stderr)
+	}
+	err := h.run("download", srv.URL+"/releases/download?verify=EXPIRED")
+	if err == nil || !strings.Contains(err.Error(), "expire") || strings.Contains(err.Error(), "EXPIRED") {
+		t.Errorf("got %v", err)
+	}
+	if err := h.run("download", "http://foundryvtt.com/x"); err == nil {
+		t.Error("plain http accepted")
+	}
+	entries, _ := os.ReadDir(filepath.Join(h.home, "downloads"))
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".partial") {
+			t.Errorf("leftover %s", e.Name())
+		}
+	}
+}
+
+func TestDefaultAndUpgradeChecks(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "# keep me\nDEFAULT_VER=12.331\n")
+	os.MkdirAll(filepath.Join(h.home, "FoundryVTT", "13.346"), 0o755)
+	if err := h.run("default", "13.346"); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := os.ReadFile(filepath.Join(h.home, ".env"))
+	if string(env) != "# keep me\nDEFAULT_VER=13.346\n" {
+		t.Errorf(".env: %q", env)
+	}
+	if err := h.run("upgrade", "13.300"); err == nil || !strings.Contains(err.Error(), "not newer") {
+		t.Errorf("downgrade: %v", err)
+	}
+	if err := h.run("upgrade", "14.1"); err == nil || !strings.Contains(err.Error(), "not downloaded") {
+		t.Errorf("missing: %v", err)
+	}
+}
+
+func TestBackupPasswordAndDocs(t *testing.T) {
+	h := newHarness(t)
+	if err := h.run("backup", "password", "--generate", "--user", "gm"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(h.home, "docker", "nginx", "backups.htpasswd"))
+	if !strings.HasPrefix(string(b), "gm:$6$") {
+		t.Errorf("htpasswd %q", b)
+	}
+	if err := h.run("docs"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## vttctl backup password", "## vttctl migrate", "--stop"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("docs lack %q", want)
+		}
+	}
+}
+
+func TestMigrateCommand(t *testing.T) {
+	h := newHarness(t)
+	old := t.TempDir()
+	os.WriteFile(filepath.Join(old, ".env"), []byte("DEFAULT_VER=11.315\n"), 0o644)
+	os.MkdirAll(filepath.Join(old, "FoundryVTT", "11.315"), 0o755)
+	if err := h.run("migrate", "--from", old, "-y"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(h.home, "FoundryVTT", "11.315")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(h.home, "docker", "docker-compose.yml")); err != nil {
+		t.Error(err)
+	}
+}

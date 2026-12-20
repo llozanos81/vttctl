@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en"{{if ge .Major 13}} style="--cursor-default: default; --cursor-default-down: default; --cursor-pointer: pointer; --cursor-pointer-down: pointer; --cursor-grab: grab; --cursor-grab-down: grabbing; --cursor-text: text; --cursor-text-down: text;"{{end}}>
+<head>
+    <title>Foundry VTT Backups</title>
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="icon" href="../icons/vtt.png">
+{{- if lt .Major 11}}
+    <link href="../fonts/fontawesome/css/all.min.css" rel="stylesheet" type="text/css" media="all">
+    <link href="../css/style.css" rel="stylesheet" type="text/css" media="all">
+{{- else}}
+    <link href="../css/foundry2.css" rel="stylesheet" type="text/css" media="all">
+    <style>
+        @import "../fonts/fontawesome/css/all.min.css" layer(variables);
+    </style>
+{{- end}}
+    <script>
+        setTimeout(function() {
+            window.location.reload();
+        }, {{.RefreshMillis}});
+    </script>
+</head>
+{{- if lt .Major 11}}
+<body class="vtt setup">
+    <section id="setup">
+<form id="setup-configuration" class="flexcol dark" autocomplete="off">
+    <header>
+        <h1>Foundry VTT Backups</h1>
+    </header>
+    <section id="config-tabs" class="content flexcol">
+        <div class="tab active" data-tab="backups" data-group="components">
+            {{template "table" .}}
+        </div>
+            <footer class="setup-footer flexrow">
+                <h2>Go back to <a class="install-package" href="/setup">setup</a>.</h2>
+            </footer>
+    </section>
+</form>
+</section>
+    <footer class="watermark">
+        VTTctl Version {{.VttctlVersion}}
+    </footer>
+{{- else}}
+<body{{if ge .Major 13}} class="auth flexcol theme-dark"{{end}}>
+{{- if ge .Major 13}}
+    <div id="main-background"></div>
+    <header id="main-header" class="flexcol">
+        <h1>Foundry VTT Backups</h1>
+    </header>
+{{- end}}
+    {{template "table" .}}
+    <h2>Go back to <a href="/setup">setup</a></h2>
+    <footer{{if ge .Major 13}} id="watermark" class="flexcol"{{else}} class="watermark"{{end}}>
+        <p{{if ge .Major 13}} id="software-version"{{end}}>VTTctl Version {{.VttctlVersion}}</p>
+    </footer>
+{{- end}}
+</body>
+</html>
+{{define "table" -}}
+<table>
+                <thead>
+                    <tr>
+                        <th scope="col">Backup file</th>
+                        <th scope="col">Version</th>
+                        <th scope="col">Date</th>
+                        <th scope="col">Size</th>
+                        <th scope="col">MD5</th>
+                    </tr>
+                </thead>
+                <tbody>
+{{- range .Rows}}
+                    <tr>
+                        <td><a href="{{.File}}">{{.File}}</a></td>
+                        <td>{{.Version}}</td>
+                        <td>{{.Date}}</td>
+                        <td>{{.Size}}</td>
+                        <td><code>{{.MD5}}</code></td>
+                    </tr>
+{{- else}}
+                    <tr><td colspan="5">No backups yet.</td></tr>
+{{- end}}
+                </tbody>
+            </table>
+{{- end}}
