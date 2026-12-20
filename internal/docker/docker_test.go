@@ -141,3 +141,13 @@ func TestRunBusyboxInteractiveOnlyWithStdin(t *testing.T) {
 		t.Errorf("stdin not streamed: %q", f.Calls[1].Stdin)
 	}
 }
+
+func TestShellUsesWorkdirNotShellString(t *testing.T) {
+	f := execx.NewFake()
+	if err := client(f).Shell(context.Background(), "abc", ContainerHome); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.Commands()[0], "docker exec -it -w /home/foundry abc /bin/ash -l"; got != want {
+		t.Errorf("Shell = %q, want %q", got, want)
+	}
+}

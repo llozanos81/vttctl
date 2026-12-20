@@ -76,12 +76,12 @@ func (p Paths) ComposeProd() string { return p.join("docker", "docker-compose.ym
 func (p Paths) ComposeDev() string { return p.join("docker", "docker-compose-dev.yml") }
 
 // Htpasswd protects the /backups page.
-func (p Paths) Htpasswd() string { return p.join("docker", "nginx", "backups.htpasswd") }
+func (p Paths) Htpasswd() string { return p.join("docker", "nginx", "auth", "backups.htpasswd") }
 
 // Dirs lists the directories vttctl creates.
 func (p Paths) Dirs() []string {
 	return []string{
 		p.Home, p.Downloads(), p.Foundry(), p.Backups(), p.NativeBackups(),
-		p.join("docker", "nginx"),
+		p.join("docker", "nginx", "auth"),
 	}
 }

@@ -79,8 +79,9 @@ func TestUpdatePatches(t *testing.T) {
 			t.Errorf("v%d: en.json patch present=%v", d.Major, has)
 		}
 		// Restores the v11 setup-menu.hbs patch lost in commit f286639.
-		if has := strings.Contains(final, "setup-menu.hbs"); has != (d.Major >= 11) {
-			t.Errorf("v%d: setup-menu.hbs patch present=%v", d.Major, has)
+		// v13 renders the update button from update-notes.hbs.
+		if has := strings.Contains(final, "setup-menu.hbs") && strings.Contains(final, "update-notes.hbs"); has != (d.Major >= 11) {
+			t.Errorf("v%d: update button patch present=%v", d.Major, has)
 		}
 		for _, l := range strings.Split(final, "\n") {
 			if strings.Contains(l, "sed -i") && strings.Contains(l, "/home/foundry/vtt/") {

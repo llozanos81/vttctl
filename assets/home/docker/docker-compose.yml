@@ -24,7 +24,7 @@ services:
       restart: always
       volumes:
         - ./nginx/foundry.conf:/etc/nginx/templates/default.conf.template:ro
-        - ./nginx/backups.htpasswd:/etc/nginx/backups.htpasswd:ro
+        - ./nginx/auth:/etc/nginx/auth:ro
         - ../backups/FoundryVTT:/var/www/backups/:ro
         - ./nginx/critical_fail.html:/var/www/critical_fail.html:ro
       ports:

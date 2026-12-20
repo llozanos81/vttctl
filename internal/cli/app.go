@@ -192,6 +192,13 @@ func (a *App) ensureRuntime(ctx context.Context) error {
 	if err := a.ensureHtpasswd(); err != nil {
 		return err
 	}
+	// Without index.html nginx answers /backups with 403 until the first
+	// backup exists.
+	if _, err := os.Stat(filepath.Join(a.Paths.Backups(), "index.html")); errors.Is(err, os.ErrNotExist) {
+		if err := a.refreshBackups(a.Cfg.DefaultVer); err != nil {
+			return fmt.Errorf("write backups page: %w", err)
+		}
+	}
 	if created, err := a.Docker.EnsureVolume(ctx, docker.Volume); err != nil {
 		return fmt.Errorf("create volume %s: %w", docker.Volume, err)
 	} else if created {

@@ -68,7 +68,7 @@ Set the login for the /backups page
 
 Set the user and password nginx asks for on the /backups page. The
 password is stored as a SHA-512 crypt hash in
-~/.vttctl/docker/nginx/backups.htpasswd and applies immediately.
+~/.vttctl/docker/nginx/auth/backups.htpasswd and applies immediately.
 
 ```
 vttctl backup password [flags]

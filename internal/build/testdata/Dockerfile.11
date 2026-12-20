@@ -44,11 +44,13 @@ RUN set -xe \
                sed -i 's/{{#unless updateButtonEnabled}}disabled{{/unless}}/disabled/' "$setup"; \
            fi; \
        done \
-    && for menu in /home/foundry/vtt/resources/app/templates/setup/setup-menu.hbs /home/foundry/vtt/templates/setup/setup-menu.hbs; do \
-           if [ -f "$menu" ]; then \
-               sed -i -e 's/data-action="update"/data-action="disabled"/' \
-                      -e 's/data-tooltip="Update"/data-tooltip="Update disabled, use vttctl instead."/' "$menu"; \
-           fi; \
+    && for tpl in /home/foundry/vtt/resources/app/templates/setup /home/foundry/vtt/templates/setup; do \
+           for menu in "$tpl/setup-menu.hbs" "$tpl/update-notes.hbs"; do \
+               if [ -f "$menu" ]; then \
+                   sed -i -e 's/data-action="update"/data-action="disabled" disabled/' \
+                          -e 's/data-tooltip="Update"/data-tooltip="Update disabled, use vttctl instead."/' "$menu"; \
+               fi; \
+           done; \
        done \
     && touch /home/foundry/.firstboot
 

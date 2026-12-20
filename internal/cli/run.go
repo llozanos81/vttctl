@@ -159,11 +159,14 @@ func (a *App) attachCmd() *cobra.Command {
 		Short:   "Open a shell in the FoundryVTT container",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !a.Prompt.Interactive {
+				return errors.New("attach needs a terminal; use `docker exec` for scripted commands")
+			}
 			id, err := a.appContainer(cmd.Context(), docker.ProdProject)
 			if err != nil {
 				return err
 			}
-			return a.Docker.Exec(cmd.Context(), id, true, "/bin/ash", "-c", "cd "+docker.ContainerHome+" && exec /bin/ash -l")
+			return a.Docker.Shell(cmd.Context(), id, docker.ContainerHome)
 		},
 	})
 }
@@ -175,6 +178,9 @@ func (a *App) monitorCmd() *cobra.Command {
 		Short:   "Open the PM2 process monitor in the container",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !a.Prompt.Interactive {
+				return errors.New("monitor needs a terminal; use `vttctl logs` or `vttctl info` instead")
+			}
 			id, err := a.appContainer(cmd.Context(), docker.ProdProject)
 			if err != nil {
 				return err

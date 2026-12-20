@@ -84,13 +84,16 @@ func (a *App) backup(ctx context.Context, stop bool) error {
 				if err := a.Docker.Compose(context.WithoutCancel(ctx), false, "start", docker.AppService); err != nil {
 					a.Log.Errorf("Could not start FoundryVTT again: %v", err)
 				} else {
-					a.Log.Infof("FoundryVTT started again.")
+					a.Log.Infof("FoundryVTT is starting again.")
 				}
 			}()
 		}
 	}
 	begin := a.Now()
 	name := backup.Name(version, begin)
+	if _, err := os.Stat(filepath.Join(a.Paths.Backups(), name)); err == nil {
+		a.Log.Warnf("%s already exists and will be replaced when this backup completes (one backup per version and day).", name)
+	}
 	a.Log.Infof("Backing up FoundryVTT %s to %s ...", version, name)
 	f, err := backup.Create(ctx, a.Docker, a.Paths.Backups(), docker.Volume, name)
 	if err != nil {
@@ -186,7 +189,7 @@ func (a *App) backupPasswordCmd() *cobra.Command {
 		Short: "Set the login for the /backups page",
 		Long: `Set the user and password nginx asks for on the /backups page. The
 password is stored as a SHA-512 crypt hash in
-~/.vttctl/docker/nginx/backups.htpasswd and applies immediately.`,
+~/.vttctl/docker/nginx/auth/backups.htpasswd and applies immediately.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var pw string

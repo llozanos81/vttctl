@@ -81,7 +81,7 @@ func TestValidateFreshHost(t *testing.T) {
 	if err := h.run("validate"); err != nil {
 		t.Fatalf("%v\n%s", err, h.stderr)
 	}
-	for _, f := range []string{".env", "docker/docker-compose.yml", "docker/nginx/backups.htpasswd", "FoundryVTT/docker-entrypoint.sh", "backups/FoundryVTT/native", "downloads"} {
+	for _, f := range []string{".env", "docker/docker-compose.yml", "docker/nginx/auth/backups.htpasswd", "FoundryVTT/docker-entrypoint.sh", "backups/FoundryVTT/native", "backups/FoundryVTT/index.html", "downloads"} {
 		if _, err := os.Stat(filepath.Join(h.home, f)); err != nil {
 			t.Error(err)
 		}
@@ -376,7 +376,7 @@ func TestBackupPasswordAndDocs(t *testing.T) {
 	if err := h.run("backup", "password", "--generate", "--user", "gm"); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(filepath.Join(h.home, "docker", "nginx", "backups.htpasswd"))
+	b, _ := os.ReadFile(filepath.Join(h.home, "docker", "nginx", "auth", "backups.htpasswd"))
 	if !strings.HasPrefix(string(b), "gm:$6$") {
 		t.Errorf("htpasswd %q", b)
 	}
@@ -403,5 +403,19 @@ func TestMigrateCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.home, "docker", "docker-compose.yml")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestTerminalCommandsRefuseWithoutTTY(t *testing.T) {
+	for _, c := range []string{"attach", "monitor"} {
+		h := newHarness(t)
+		h.writeEnv(t, "")
+		err := h.run(c)
+		if err == nil || !strings.Contains(err.Error(), "needs a terminal") {
+			t.Errorf("%s without a TTY: err = %v", c, err)
+		}
+		if len(h.fake.Commands()) != 0 {
+			t.Errorf("%s ran docker without a TTY: %q", c, h.fake.Commands())
+		}
 	}
 }

@@ -105,6 +105,13 @@ func (c *Client) Exec(ctx context.Context, id string, tty bool, args ...string) 
 	return c.Runner.Run(ctx, cmd)
 }
 
+// Shell opens an interactive login shell in a container, starting in dir.
+func (c *Client) Shell(ctx context.Context, id, dir string) error {
+	cmd := c.docker("exec", "-it", "-w", dir, id, "/bin/ash", "-l")
+	cmd.Stdin = c.Stdin
+	return c.Runner.Run(ctx, cmd)
+}
+
 // ExecOutput runs a command in a container and returns its output.
 func (c *Client) ExecOutput(ctx context.Context, id string, args ...string) ([]byte, error) {
 	return c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: append([]string{"exec", id}, args...)})

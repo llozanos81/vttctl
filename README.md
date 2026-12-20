@@ -180,9 +180,11 @@ vttctl restore-tar ./world.tar.gz # any FoundryVTT user-data archive
 vttctl restoredev                 # latest backup into the dev instance
 ```
 
-A restore replaces the contents of the user data volume. vttctl asks for
-confirmation first. It also stops FoundryVTT during the restore and starts
-it again afterwards.
+A restore extracts the archive over the user data volume. Files in the
+archive overwrite the current ones. Files that are not in the archive, such
+as worlds created after the backup, are kept. vttctl asks for confirmation
+first. It also stops FoundryVTT during the restore and starts it again
+afterwards.
 
 ## Upgrading FoundryVTT
 

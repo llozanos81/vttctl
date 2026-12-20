@@ -67,6 +67,14 @@ existing install, run `vttctl migrate --from <old checkout>`.
   every build older than v13.
 - The FoundryVTT update button is disabled again on v11 and newer.
 - `clean --all` now removes the user data volume, after confirmation.
+- The update button is also disabled on v13, where it moved to
+  `update-notes.hbs`.
+- nginx redirects keep the published port (`absolute_redirect off`).
+- `/backups` no longer answers 403 before the first backup exists.
+- `vttctl backup password` applies immediately; the htpasswd file now lives
+  in a mounted `docker/nginx/auth/` directory.
+- `attach` and `monitor` explain that they need a terminal, and `attach`
+  no longer builds a shell string.
 
 ### Removed
 

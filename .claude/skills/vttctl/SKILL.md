@@ -31,7 +31,7 @@ All files vttctl manages live in `~/.vttctl`. Use `--home DIR` or
    - **Destructive.** Ask the user every time, and name the target:
      - `clean --all` deletes the user data volumes;
      - `cleanup [ver|--all]` deletes zips, extracted files and images;
-     - `restore`, `restore-tar` and `restoredev` replace the user data;
+     - `restore`, `restore-tar` and `restoredev` overwrite the user data with the archive (files not in the archive are kept);
      - `backup --cleanup` deletes backups;
      - `docker volume rm`.
 
@@ -68,7 +68,7 @@ with 403.
 - `backups/FoundryVTT/`: `foundry_userdata_<ver>-<YYYYMMDD>.tar` plus
   `.md5`, `metadata.json` and `index.html`. FoundryVTT's own backups go to
   the `native/` subdirectory.
-- `docker/`: Compose files, nginx config and `backups.htpasswd`.
+- `docker/`: Compose files, nginx config and `nginx/auth/backups.htpasswd`.
 
 The Compose files, nginx config, entrypoint and `foundryvtt.json` are
 embedded in the binary and rewritten on `validate`, `build` and `start`.
