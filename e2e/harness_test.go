@@ -17,11 +17,16 @@
 //	VTTCTL_E2E_KEEP=1       keep the daemon and work directory for debugging
 //	VTTCTL_E2E_JSDOM        directory with node_modules/jsdom: also drive /admin in jsdom
 //	VTTCTL_E2E_DISTROS      images for TestDistros (install.sh + status per distribution)
+//	E2E_TIMEOUT             make e2e's go test -timeout (default 45m)
+//
+// Nothing waits without a limit: every command has a deadline (exec_test.go)
+// and long ones log "still running" every minute. Ctrl-C or SIGTERM removes
+// this run's Docker-in-Docker daemon and work directory before exiting; a
+// run killed with SIGKILL is cleaned up by the next one (main_test.go).
 package e2e
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -33,6 +38,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +86,7 @@ func randHex(n int) string {
 // Docker-in-Docker container).
 func host(t *testing.T, args ...string) string {
 	t.Helper()
-	out, err := exec.Command("docker", args...).CombinedOutput()
+	out, err := combined(dockerTimeout, t.Logf, exec.Command("docker", args...))
 	if err != nil {
 		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
@@ -107,7 +113,7 @@ func setup(t *testing.T) *env {
 	build := exec.Command("go", "build", "-o", e.bin, "-ldflags", "-X main.version=e2e", "./cmd/vttctl")
 	build.Dir = repoRoot(t)
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
+	if out, err := combined(buildTimeout, t.Logf, build); err != nil {
 		t.Fatalf("build vttctl: %v\n%s", err, out)
 	}
 
@@ -116,6 +122,8 @@ func setup(t *testing.T) *env {
 	} else {
 		name := "vttctl-e2e-dind-" + randHex(3)
 		host(t, "run", "-d", "--privileged", "--name", name,
+			"--label", pidLabel+"="+strconv.Itoa(os.Getpid()),
+			"--label", workLabel+"="+e.work,
 			"-e", "DOCKER_TLS_CERTDIR=",
 			"-v", e.work+":"+e.work,
 			"-p", "127.0.0.1::2375",
@@ -129,7 +137,7 @@ func setup(t *testing.T) *env {
 				t.Logf("kept daemon %s and %s", name, e.work)
 				return
 			}
-			_ = exec.Command("docker", "rm", "-f", "-v", name).Run()
+			_, _ = combined(dockerTimeout, nil, exec.Command("docker", "rm", "-f", "-v", name))
 		})
 		addr := host(t, "port", name, "2375/tcp")
 		e.dockerHost = "tcp://" + strings.Split(addr, "\n")[0]
@@ -169,7 +177,7 @@ func (e *env) environ() []string {
 func (e *env) docker(args ...string) (string, error) {
 	cmd := exec.Command("docker", args...)
 	cmd.Env = e.environ()
-	out, err := cmd.CombinedOutput()
+	out, err := combined(dockerTimeout, e.t.Logf, cmd)
 	return string(out), err
 }
 
@@ -184,15 +192,11 @@ func (e *env) mustDocker(args ...string) string {
 
 // vttctl runs the binary under test and returns its combined output.
 func (e *env) vttctl(stdin string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, e.bin, append([]string{"--home", e.home}, args...)...)
+	cmd := exec.Command(e.bin, append([]string{"--home", e.home}, args...)...)
 	cmd.Env = e.environ()
 	cmd.Stdin = strings.NewReader(stdin)
-	var b bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &b, &b
-	err := cmd.Run()
-	return b.String(), err
+	out, err := combined(vttctlTimeout, e.t.Logf, cmd)
+	return string(out), err
 }
 
 func (e *env) ok(args ...string) string {
@@ -313,19 +317,26 @@ func (e *env) jobID(action string, params map[string]string, confirm string) (id
 		e.t.Fatalf("start %s: %d %s", action, r.code, r.body)
 	}
 	id = r.json["job"].(map[string]any)["id"].(string)
-	deadline := time.Now().Add(20 * time.Minute)
-	for time.Now().Before(deadline) {
+	start := time.Now()
+	next := start.Add(heartbeat)
+	last := ""
+	for time.Since(start) < vttctlTimeout {
 		time.Sleep(2 * time.Second)
 		d := e.admin(http.MethodGet, "/jobs/"+id, nil)
 		if d.code != 200 {
 			continue // agent restarting
 		}
 		job := d.json["job"].(map[string]any)
+		last = fmt.Sprint(d.json["log"])
 		if job["state"] != "running" {
-			return id, job["state"].(string), fmt.Sprint(d.json["log"])
+			return id, job["state"].(string), last
+		}
+		if time.Now().After(next) {
+			e.t.Logf("job %s (%s) still running (%s): %s", id, action, time.Since(start).Round(time.Second), lastLine(last))
+			next = next.Add(heartbeat)
 		}
 	}
-	e.t.Fatalf("job %s (%s) did not finish", id, action)
+	e.t.Fatalf("job %s (%s) did not finish in %s; log:\n%s", id, action, vttctlTimeout, last)
 	return id, "", ""
 }
 

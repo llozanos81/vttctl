@@ -39,5 +39,6 @@ clean:
 	rm -rf dist vttctl
 
 ## e2e: full end-to-end suite in Docker-in-Docker (VTTCTL_E2E_ZIPS=dir for real releases)
+E2E_TIMEOUT ?= 45m
 e2e:
-	go test -tags e2e -count=1 -timeout 90m -v ./e2e
+	go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -v ./e2e

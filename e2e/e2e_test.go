@@ -152,7 +152,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		md5sum := exec.Command("md5sum", "-c", filepath.Base(files[0])+".md5")
 		md5sum.Dir = filepath.Dir(files[0])
-		if out, err := md5sum.CombinedOutput(); err != nil {
+		if out, err := combined(time.Minute, t.Logf, md5sum); err != nil {
 			t.Errorf("md5 sidecar: %v %s", err, out)
 		}
 		// The backup records the FoundryVTT and world versions.
@@ -411,7 +411,7 @@ func TestEndToEnd(t *testing.T) {
 		build := exec.Command("go", "build", "-o", filepath.Join(mirror, asset), "-ldflags", "-X main.version=e2e-upgraded", "./cmd/vttctl")
 		build.Dir = repoRoot(t)
 		build.Env = append(os.Environ(), "CGO_ENABLED=0")
-		if out, err := build.CombinedOutput(); err != nil {
+		if out, err := combined(buildTimeout, t.Logf, build); err != nil {
 			t.Fatalf("build: %v\n%s", err, out)
 		}
 		b, _ := os.ReadFile(filepath.Join(mirror, asset))
@@ -424,7 +424,7 @@ func TestEndToEnd(t *testing.T) {
 
 		cmd := exec.Command("sh", filepath.Join(repoRoot(t), "install.sh"))
 		cmd.Env = append(e.environ(), "VTTCTL_DOWNLOAD_URL="+srv.URL, "PREFIX="+filepath.Dir(e.bin), "VTTCTL_HOME="+e.home, "VTTCTL_VERIFY=skip")
-		out, err := cmd.CombinedOutput()
+		out, err := combined(scriptTimeout, t.Logf, cmd)
 		if err != nil {
 			t.Fatalf("install.sh: %v\n%s", err, out)
 		}
@@ -545,7 +545,7 @@ func (e *env) jsdom(t *testing.T) {
 		"BACKUPS_PW="+e.backupsPW,
 		"WORK="+e.work,
 	)
-	out, err := cmd.CombinedOutput()
+	out, err := combined(scriptTimeout, t.Logf, cmd)
 	t.Logf("jsdom:\n%s", out)
 	if err != nil {
 		t.Errorf("jsdom admin page test failed: %v", err)
