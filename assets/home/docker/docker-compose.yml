@@ -1,0 +1,93 @@
+# Managed by vttctl: this file is rewritten by `vttctl validate` and `vttctl start`.
+---
+services:
+    ddb:
+      restart: unless-stopped
+      # Images are pinned by digest; Dependabot proposes updates.
+      image: ghcr.io/mrprimate/ddb-proxy:0.0.28@sha256:243a51d6c1537f054c19c9401bc1568a17d7c3c67cb34a69bc27974ae0a94be7
+      environment:
+          - PORT=3000
+      ports:
+        - "3000:3000/tcp"
+    app:
+      user: "${FOUNDRY_UID}:${FOUNDRY_GID}"
+      restart: always
+      environment:
+       - VARS=${VARS}
+      image: foundryvtt:${TAG}
+      networks:
+        - backend
+      volumes:
+       - foundryvtt_UserData:/home/foundry/userdata
+       - ../backups/FoundryVTT/native:/home/foundry/userdata/Backups
+    agent:
+      # Agent behind /admin: runs vttctl commands as job containers and
+      # receives backup uploads. Enabled by WEB_ADMIN=true (vttctl sets
+      # COMPOSE_PROFILES=agent).
+      profiles: ["agent"]
+      image: docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439
+      restart: unless-stopped
+      user: "${VTTCTL_UID}:${VTTCTL_GID}"
+      group_add:
+        - "${DOCKER_GID}"
+      environment:
+        - DOCKER_CONFIG=/tmp/.docker
+        - VTTCTL_DOCKER_SOCKET=${DOCKER_SOCKET}
+        - VTTCTL_DOCKER_GID=${DOCKER_GID}
+      # Recreated by `vttctl start` when the vttctl binary changes.
+      labels:
+        - "io.vttctl.binary=${VTTCTL_BINARY_SHA256:-}"
+      entrypoint: ["${VTTCTL_HOME}/bin/vttctl"]
+      command: ["--home", "${VTTCTL_HOME}", "serve", "--listen", ":8080"]
+      volumes:
+        - ${DOCKER_SOCKET}:/var/run/docker.sock
+        - ${VTTCTL_HOME}:${VTTCTL_HOME}
+      networks:
+        - backend
+    auth:
+      # Checks the /admin and /backups logins for nginx (auth_request) and
+      # locks out addresses after repeated failures. No Docker access and a
+      # read-only file system; it only reads the htpasswd files.
+      image: busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+      restart: always
+      user: "${VTTCTL_UID}:${VTTCTL_GID}"
+      read_only: true
+      cap_drop: ["ALL"]
+      security_opt: ["no-new-privileges:true"]
+      # Recreated by `vttctl start` when the vttctl binary changes.
+      labels:
+        - "io.vttctl.binary=${VTTCTL_BINARY_SHA256:-}"
+      entrypoint: ["${VTTCTL_HOME}/bin/vttctl"]
+      command: ["--home", "${VTTCTL_HOME}", "serve-auth", "--listen", ":8081", "--dir", "/auth", "--trusted-proxies", "${TRUSTED_PROXIES}"]
+      volumes:
+        - ${VTTCTL_HOME}/bin:${VTTCTL_HOME}/bin:ro
+        - ./nginx/auth:/auth:ro
+      networks:
+        - backend
+    web:
+      image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+      restart: always
+      volumes:
+        - ./nginx/foundry.conf:/etc/nginx/templates/default.conf.template:ro
+        - ../backups/FoundryVTT:/var/www/backups/:ro
+        - ./nginx/critical_fail.html:/var/www/critical_fail.html:ro
+        - ./nginx/vttctl:/etc/nginx/vttctl:ro
+      ports:
+        # 127.0.0.1:<port> with TRAEFIK=managed, else <port>.
+        - "${NGINX_PROD_PUBLISH}:80/tcp"
+      networks:
+        - frontend
+        - backend
+      # Traefik labels come from docker-compose.traefik.yml (TRAEFIK in .env).
+      labels:
+        # Recreated by `vttctl start` when the nginx config changes.
+        - "io.vttctl.config=${NGINX_CONFIG_SHA256:-}"
+
+volumes:
+    foundryvtt_UserData:
+       external: true
+
+networks:
+  frontend:
+    external: true
+  backend:

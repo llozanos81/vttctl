@@ -1,15 +1,17 @@
-.env
-downloads/*
-backups
-clonedata.sh
-.venv
-*.pyc
-*.pyo
-*.pyd
-*.spec
-build
-dist
-build/
-.venv/
-dist/
-*.spec
+# IDE specific
+.idea/
+.vscode/
+*.swp
+*.swo
+# Go build output
+/dist/
+/vttctl
+*.test
+coverage.out
+coverage.html
+
+# Local runtime data (lives in ~/.vttctl since the Go rewrite)
+/downloads
+/backups/
+/FoundryVTT/
+/.env
