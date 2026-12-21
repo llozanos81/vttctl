@@ -148,6 +148,7 @@ func TestRestoreReplacesWithRollback(t *testing.T) {
 		"docker run --rm -i -v vol:/source " + img + " tar -xf - -C /source",
 		pre + "rm -rf /source/" + previousDir,
 		pre + "chown -R 3000:3001 /source",
+		pre + "chmod -R u+rwX /source",
 	}
 	if got := f.Commands(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s", strings.Join(got, "\n"))
@@ -187,7 +188,7 @@ func TestRestoreReplacesWithRollback(t *testing.T) {
 	if err := Restore(context.Background(), fakeClient(f), p, "vol", 1, 2, RestoreOptions{Merge: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.Commands(); len(got) != 2 || !strings.Contains(got[0], "tar -xf") {
+	if got := f.Commands(); len(got) != 3 || !strings.Contains(got[0], "tar -xf") || !strings.Contains(got[2], "chmod -R u+rwX") {
 		t.Errorf("merge: %v", got)
 	}
 }

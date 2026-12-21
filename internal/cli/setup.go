@@ -34,7 +34,8 @@ Safe to run any time.`,
 			if _, err := home.SyncAssets(a.Paths); err != nil {
 				return err
 			}
-			if errors.Is(a.cfgErr, config.ErrNotFound) {
+			fresh := errors.Is(a.cfgErr, config.ErrNotFound)
+			if fresh {
 				if a.Prompt.Interactive && !a.yes {
 					if err := a.runWizard(); err != nil {
 						return err
@@ -79,6 +80,14 @@ Safe to run any time.`,
 				a.Log.OKf("%s %s on %s is supported.", info.OS.Name, info.OS.VersionID, info.Arch)
 			default:
 				a.Log.Warnf("%s %s on %s is %s.", info.OS.Name, info.OS.VersionID, info.Arch, info.Support)
+			}
+			if fresh && a.Prompt.Interactive && !a.yes {
+				// HTTPS: use the host's Traefik, or offer to run one.
+				if err := a.traefikSetup(ctx, traefikOpts{noRestart: true}); err != nil {
+					a.Log.Warnf("Traefik setup: %v. Run `vttctl traefik setup` later.", err)
+				}
+			} else if !a.Cfg.SSLEnabled {
+				a.Log.Infof("For HTTPS, run `vttctl traefik setup`.")
 			}
 			if a.Cfg.DefaultVer == "" {
 				a.Log.Infof("Next: copy a Linux/Node.js timed URL from foundryvtt.com and run `vttctl download \"<url>\"`.")

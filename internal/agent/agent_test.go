@@ -297,10 +297,18 @@ func TestJobsBuildCLIArguments(t *testing.T) {
 		{"upgrade", map[string]string{"version": "13.351"}, "", []string{"upgrade", "13.351"}},
 		{"backup", map[string]string{"stop": "true"}, "", []string{"backup", "--stop"}},
 		{"restore", map[string]string{"file": backupName}, backupName, []string{"restore", backupName}},
-		{"restore", map[string]string{"file": backupName, "to": "13.351", "backup_first": "true"}, backupName, []string{"restore", backupName, "--to", "13.351", "--backup-first"}},
+		{"restore", map[string]string{"file": backupName, "to": "13.351", "backup_first": "true"}, backupName, []string{"restore", backupName, "--to=13.351", "--backup-first"}},
 		{"cleanup", map[string]string{"version": "11.315"}, "11.315", []string{"cleanup", "11.315"}},
 		{"clean-all", nil, "clean-all", []string{"clean", "--all"}},
 		{"config-set", map[string]string{"HOSTNAME": "vtt", "DOMAIN": "example.com"}, "", []string{"config", "set", "DOMAIN=example.com", "HOSTNAME=vtt"}},
+		{"restore", map[string]string{"file": backupName, "merge": "true", "force": "true"}, backupName, []string{"restore", backupName, "--merge", "--force"}},
+		{"upgrade", map[string]string{"version": "14.360", "force": "true"}, "", []string{"upgrade", "14.360", "--force"}},
+		{"backup-inspect", map[string]string{"file": backupName}, "", []string{"backup", "inspect", backupName}},
+		{"traefik", nil, "", []string{"traefik"}},
+		{"traefik-setup", map[string]string{"mode": "managed", "hostname": "vtt", "domain": "example.com", "email": "gm@example.com", "no_restart": "true"}, "traefik-setup",
+			[]string{"traefik", "setup", "--mode=managed", "--hostname=vtt", "--domain=example.com", "--email=gm@example.com", "--no-restart"}},
+		{"traefik-setup", map[string]string{"mode": "external", "network": "proxy", "entrypoint": "websecure", "certresolver": "none", "https": "true"}, "traefik-setup",
+			[]string{"traefik", "setup", "--mode=external", "--network=proxy", "--entrypoint=websecure", "--certresolver=none", "--https"}},
 	}
 	for _, c := range cases {
 		f.jobs.finishAll()
@@ -394,6 +402,39 @@ func TestDownloadURLGoesToSecretFile(t *testing.T) {
 	}
 }
 
+func TestGeneratedPasswordIsShownOnce(t *testing.T) {
+	f := newFixture(t)
+	if code, out := startJob(t, f, "backup-password", nil, ""); code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, out)
+	}
+	got := f.jobs.started[0]
+	file := filepath.Join(f.srv.Secrets, got.id+".password")
+	if want := []string{"backup", "password", "--generate", "--output-file", file}; strings.Join(got.args, " ") != strings.Join(want, " ") {
+		t.Fatalf("args %q, want %q", got.args, want)
+	}
+	if info, err := os.Stat(f.srv.Secrets); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("secrets dir: %v", err)
+	}
+	// The job (here: the test) writes the file; the page reads it once.
+	if err := os.WriteFile(file, []byte("s3cret-pass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := "/admin/api/jobs/" + got.id + "/secret"
+	req, _ := http.NewRequest(http.MethodPost, f.ts.URL+path, nil)
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("without the CSRF header: %v %v", resp, err)
+	}
+	if code, out := f.do(t, http.MethodPost, path, nil); code != http.StatusOK || out["password"] != "s3cret-pass" {
+		t.Fatalf("first read: %d %v", code, out)
+	}
+	if code, _ := f.do(t, http.MethodPost, path, nil); code != http.StatusNotFound {
+		t.Fatalf("second read: %d", code)
+	}
+	if code, _ := f.do(t, http.MethodPost, "/admin/api/jobs/..%2Fx/secret", nil); code != http.StatusBadRequest && code != http.StatusNotFound {
+		t.Fatalf("bad id: %d", code)
+	}
+}
+
 func TestJobDetailAndListing(t *testing.T) {
 	f := newFixture(t)
 	_, out := startJob(t, f, "info", nil, "")
@@ -436,10 +477,76 @@ func TestPageAndCatalog(t *testing.T) {
 			t.Errorf("catalog misses %s", want)
 		}
 	}
-	if ids["restoredev"] {
-		t.Error("restoredev offered without DEV_ENABLED")
+	for _, want := range []string{"restoredev", "dev-import", "dev-promote", "troubleshoot", "self-update", "system-reboot", "service-install", "cloudflare-set", "term-attach"} {
+		if !ids[want] {
+			t.Errorf("catalog misses %s", want)
+		}
 	}
 	if code, o := f.do(t, http.MethodGet, "/admin/api/overview", nil); code != 200 || o["ok"] != true {
 		t.Errorf("overview %d %v", code, o)
+	}
+}
+
+func TestChosenPasswordNeverInArgv(t *testing.T) {
+	f := newFixture(t)
+	const pw = "correct horse battery staple"
+	for _, c := range []struct{ action, cmd string }{{"admin-password", "admin"}, {"backup-password-set", "backup"}} {
+		f.jobs.finishAll()
+		if code, out := startJob(t, f, c.action, map[string]string{"password": pw}, ""); code != http.StatusAccepted {
+			t.Fatalf("%s: %d %v", c.action, code, out)
+		}
+		got := f.jobs.started[len(f.jobs.started)-1]
+		file := filepath.Join(f.srv.Secrets, got.id+".newpassword")
+		if want := []string{c.cmd, "password", "--password-file", file}; strings.Join(got.args, " ") != strings.Join(want, " ") {
+			t.Errorf("args %q, want %q", got.args, want)
+		}
+		if strings.Contains(strings.Join(got.args, " ")+got.title, "horse") {
+			t.Errorf("password in argv or title: %q %q", got.args, got.title)
+		}
+		info, err := os.Stat(file)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("password file: %v %v", info, err)
+		}
+		if b, _ := os.ReadFile(file); string(b) != pw+"\n" {
+			t.Errorf("password file holds %q (spaces must be kept)", b)
+		}
+	}
+	for _, bad := range []string{"short", strings.Repeat("x", 129), "fifteen chars!!\nx"} {
+		f.jobs.finishAll()
+		if code, _ := startJob(t, f, "admin-password", map[string]string{"password": bad}, ""); code != http.StatusBadRequest {
+			t.Errorf("accepted password %q", bad)
+		}
+	}
+}
+
+func TestPreview(t *testing.T) {
+	f := newFixture(t)
+	body, _ := json.Marshal(map[string]any{"action": "download", "params": map[string]string{"url": "https://r.example/FoundryVTT-13.351.zip?verify=secret-token"}})
+	code, out := f.do(t, http.MethodPost, "/admin/api/preview", body)
+	if code != http.StatusOK || out["command"] != "vttctl -y download --url-file <private url file>" {
+		t.Fatalf("download preview: %d %v", code, out)
+	}
+	if strings.Contains(fmt.Sprint(out), "secret-token") {
+		t.Error("preview leaks the URL")
+	}
+	entries, _ := os.ReadDir(f.srv.Secrets)
+	if len(entries) != 0 || len(f.jobs.started) != 0 {
+		t.Errorf("preview wrote %d files or started %d jobs", len(entries), len(f.jobs.started))
+	}
+	body, _ = json.Marshal(map[string]any{"action": "clean-all"})
+	if code, out := f.do(t, http.MethodPost, "/admin/api/preview", body); code != 200 || out["confirm"] != "clean-all" || out["danger"] != true || out["warning"] == "" {
+		t.Errorf("clean-all preview: %d %v", code, out)
+	}
+	body, _ = json.Marshal(map[string]any{"action": "traefik-setup", "params": map[string]string{"mode": "managed", "hostname": "vtt --mode=off"}})
+	if code, _ := f.do(t, http.MethodPost, "/admin/api/preview", body); code != http.StatusBadRequest {
+		t.Errorf("flag injection accepted: %d", code)
+	}
+	body, _ = json.Marshal(map[string]any{"action": "traefik-setup", "params": map[string]string{"mode": "everything"}})
+	if code, _ := f.do(t, http.MethodPost, "/admin/api/preview", body); code != http.StatusBadRequest {
+		t.Errorf("bad choice accepted: %d", code)
+	}
+	req, _ := http.NewRequest(http.MethodPost, f.ts.URL+"/admin/api/preview", strings.NewReader("{}"))
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("preview without the CSRF header: %v %v", resp, err)
 	}
 }

@@ -4,7 +4,9 @@ package docker
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +19,8 @@ import (
 	"github.com/llozanos81/vttctl/internal/execx"
 )
 
-// Names that are part of the compatibility contract.
+// Names that are part of the compatibility contract. BusyboxImage and
+// AgentImage are pinned by digest; keep them in step with the Compose files.
 const (
 	ProdProject   = "foundryvtt_prod"
 	DevProject    = "foundryvtt_dev"
@@ -25,9 +28,11 @@ const (
 	DevVolume     = DevProject + "_UserData"
 	Network       = "frontend"
 	ImageRepo     = "foundryvtt"
-	BusyboxImage  = "busybox:1.37"
+	BusyboxImage  = "busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 	AppService    = "app"
 	WebService    = "web"
+	AuthService   = "auth"
+	DdbService    = "ddb"
 	ContainerHome = "/home/foundry"
 )
 
@@ -42,25 +47,60 @@ type Client struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+	// Cloudflare is the CLOUDFLARE_ONLY address list. The login service
+	// trusts these proxies' X-Forwarded-For when CLOUDFLARE_ONLY is set.
+	Cloudflare []string
 }
 
 // Vars is the base64 VARS value decoded by the container entrypoint.
 func Vars(c config.Config) string {
-	raw := fmt.Sprintf("FQDN=%s\nPROXY_PORT=%d\nUPNP=false\n", c.FQDN(), c.PublicProdPort)
+	raw := fmt.Sprintf("FQDN=%s\nPROXY_PORT=%d\nUPNP=false\nPROXY_SSL=%t\n", c.FQDN(), c.PublicProdPort, c.SSLEnabled)
 	return base64.StdEncoding.EncodeToString([]byte(raw))
+}
+
+// DevVars is the VARS value of the development instance: players reach it
+// over plain HTTP on NGINX_DEV_PORT.
+func DevVars(c config.Config) string {
+	raw := fmt.Sprintf("FQDN=%s\nPROXY_PORT=%d\nUPNP=false\nPROXY_SSL=false\n", c.FQDN(), c.NginxDevPort)
+	return base64.StdEncoding.EncodeToString([]byte(raw))
+}
+
+// trustedProxies is TRUSTED_PROXIES plus, with CLOUDFLARE_ONLY, Cloudflare.
+func (c *Client) trustedProxies() string {
+	list := c.Cfg.TrustedProxies
+	if !c.Cfg.CloudflareOnly {
+		return list
+	}
+	for _, p := range c.Cloudflare {
+		if list != "" {
+			list += ","
+		}
+		list += p
+	}
+	return list
 }
 
 // ComposeEnv is the environment the Compose files interpolate.
 func (c *Client) ComposeEnv() []string {
-	sock, profiles := Socket(), ""
+	sock := Socket()
+	var profiles []string
 	if c.Cfg.WebAdmin {
-		profiles = AgentProfile
+		profiles = append(profiles, AgentProfile)
+	}
+	publish := strconv.Itoa(c.Cfg.NginxProdPort)
+	if c.Cfg.Traefik == config.TraefikManaged {
+		profiles = append(profiles, TraefikProfile)
+		// Plain HTTP stays on this host; players use Traefik's HTTPS.
+		publish = "127.0.0.1:" + publish
 	}
 	return []string{
 		"VARS=" + Vars(c.Cfg),
 		"TAG=" + c.Cfg.DefaultVer,
+		"DEV_VARS=" + DevVars(c.Cfg),
+		"DEV_TAG=" + c.Cfg.DevVersion(),
 		"FQDN=" + c.Cfg.FQDN(),
 		"NGINX_PROD_PORT=" + strconv.Itoa(c.Cfg.NginxProdPort),
+		"NGINX_PROD_PUBLISH=" + publish,
 		"NGINX_DEV_PORT=" + strconv.Itoa(c.Cfg.NginxDevPort),
 		"FOUNDRY_UID=" + strconv.Itoa(c.Cfg.FoundryUID),
 		"FOUNDRY_GID=" + strconv.Itoa(c.Cfg.FoundryGID),
@@ -69,9 +109,37 @@ func (c *Client) ComposeEnv() []string {
 		"VTTCTL_GID=" + strconv.Itoa(os.Getgid()),
 		"DOCKER_SOCKET=" + sock,
 		"DOCKER_GID=" + strconv.FormatUint(uint64(socketGID(sock)), 10),
-		"COMPOSE_PROFILES=" + profiles,
+		"COMPOSE_PROFILES=" + strings.Join(profiles, ","),
+		"TRUSTED_PROXIES=" + c.trustedProxies(),
+		// Labels on the services that use these files: when the vttctl
+		// binary or the nginx config changes, `up -d` recreates them.
+		// Otherwise they would keep running the old code after an upgrade.
+		"VTTCTL_BINARY_SHA256=" + filesHash(c.Paths.AgentBinary()),
+		"NGINX_CONFIG_SHA256=" + filesHash(c.Paths.NginxConfig()...),
 	}
 }
+
+// filesHash is the SHA-256 of the named files' contents, or "" if one is
+// missing or unreadable.
+func filesHash(paths ...string) string {
+	h := sha256.New()
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			return ""
+		}
+		_, err = io.Copy(h, f)
+		_ = f.Close() // read-only: a close error cannot lose data
+		if err != nil {
+			return ""
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// TraefikProfile is the Compose profile of the managed Traefik (it must
+// match traefik.Profile).
+const TraefikProfile = "traefik"
 
 // AgentProfile is the Compose profile of the backups web agent.
 const AgentProfile = "agent"
@@ -115,13 +183,50 @@ func (c *Client) docker(args ...string) execx.Cmd {
 // Compose runs `docker compose` for the production (dev=false) or
 // development project, streaming its output.
 func (c *Client) Compose(ctx context.Context, dev bool, args ...string) error {
-	project, file := ProdProject, c.Paths.ComposeProd()
-	if dev {
-		project, file = DevProject, c.Paths.ComposeDev()
-	}
-	cmd := c.docker(append([]string{"compose", "-p", project, "-f", file}, args...)...)
+	cmd := c.docker(append(c.composeArgs(dev), args...)...)
 	cmd.Env = c.ComposeEnv()
 	return c.Runner.Run(ctx, cmd)
+}
+
+// composeArgs selects the project and its files. The production project
+// adds the Traefik override that `vttctl start` generates, once it exists.
+func (c *Client) composeArgs(dev bool) []string {
+	if dev {
+		return []string{"compose", "-p", DevProject, "-f", c.Paths.ComposeDev()}
+	}
+	args := []string{"compose", "-p", ProdProject, "-f", c.Paths.ComposeProd()}
+	if _, err := os.Stat(c.Paths.ComposeTraefik()); err == nil {
+		args = append(args, "-f", c.Paths.ComposeTraefik())
+	}
+	return args
+}
+
+// ServiceConfigHash returns the hash Compose computes for a service's
+// configuration, which it stores on the container as the
+// com.docker.compose.config-hash label.
+func (c *Client) ServiceConfigHash(ctx context.Context, dev bool, service string) (string, error) {
+	cmd := execx.Cmd{Name: "docker", Args: append(c.composeArgs(dev), "config", "--hash", service), Env: c.ComposeEnv()}
+	out, err := c.Runner.Output(ctx, cmd)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if name, hash, ok := strings.Cut(strings.TrimSpace(line), " "); ok && name == service {
+			return strings.TrimSpace(hash), nil
+		}
+	}
+	return "", fmt.Errorf("no config hash for service %s", service)
+}
+
+// ContainerLabel returns the value of a label on a container.
+func (c *Client) ContainerLabel(ctx context.Context, id, label string) (string, error) {
+	out, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{
+		"inspect", "--format", "{{index .Config.Labels " + strconv.Quote(label) + "}}", id,
+	}})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // Container returns the ID of the running container of a Compose service,
@@ -233,6 +338,35 @@ func (c *Client) EnsureNetwork(ctx context.Context, name string) (bool, error) {
 	return err == nil, err
 }
 
+// NetworkExists reports whether a Docker network exists.
+func (c *Client) NetworkExists(ctx context.Context, name string) bool {
+	return c.succeeds(ctx, "network", "inspect", name)
+}
+
+// NetworkSubnets returns the IPv4 and IPv6 subnets of a network.
+func (c *Client) NetworkSubnets(ctx context.Context, name string) ([]string, error) {
+	out, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{
+		"network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", name,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(out)), nil
+}
+
+// PortPublisher returns the name of a running container that publishes a
+// host port, or "".
+func (c *Client) PortPublisher(ctx context.Context, port int) (string, error) {
+	out, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{
+		"ps", "--filter", "publish=" + strconv.Itoa(port), "--format", "{{.Names}}",
+	}})
+	if err != nil {
+		return "", err
+	}
+	name, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return name, nil
+}
+
 // Build runs docker build, streaming output.
 func (c *Client) Build(ctx context.Context, dockerfile, contextDir, tag string, buildArgs map[string]string) error {
 	args := []string{"build"}
@@ -277,4 +411,16 @@ func (c *Client) ServerVersion(ctx context.Context) (string, error) {
 func (c *Client) ComposeVersion(ctx context.Context) (string, error) {
 	out, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{"compose", "version", "--short"}})
 	return strings.TrimSpace(string(out)), err
+}
+
+// Pause freezes a container's processes (docker pause).
+func (c *Client) Pause(ctx context.Context, id string) error {
+	_, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{"pause", id}})
+	return err
+}
+
+// Unpause resumes a paused container.
+func (c *Client) Unpause(ctx context.Context, id string) error {
+	_, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{"unpause", id}})
+	return err
 }

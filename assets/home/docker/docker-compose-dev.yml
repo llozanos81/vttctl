@@ -5,21 +5,44 @@ services:
       user: "${FOUNDRY_UID}:${FOUNDRY_GID}"
       restart: unless-stopped
       environment:
-       - VARS=${VARS}
-      image: foundryvtt:${TAG}
+       - VARS=${DEV_VARS}
+      image: foundryvtt:${DEV_TAG}
       volumes:
        - UserData:/home/foundry/userdata
       networks:
        - internal_B
+    auth:
+      # Checks the /admin and /backups logins for nginx (auth_request) and
+      # locks out addresses after repeated failures. No Docker access and a
+      # read-only file system; it only reads the htpasswd files.
+      image: busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+      restart: unless-stopped
+      user: "${VTTCTL_UID}:${VTTCTL_GID}"
+      read_only: true
+      cap_drop: ["ALL"]
+      security_opt: ["no-new-privileges:true"]
+      # Recreated by `vttctl start` when the vttctl binary changes.
+      labels:
+        - "io.vttctl.binary=${VTTCTL_BINARY_SHA256:-}"
+      entrypoint: ["${VTTCTL_HOME}/bin/vttctl"]
+      command: ["--home", "${VTTCTL_HOME}", "serve-auth", "--listen", ":8081", "--dir", "/auth", "--trusted-proxies", "${TRUSTED_PROXIES}"]
+      volumes:
+        - ${VTTCTL_HOME}/bin:${VTTCTL_HOME}/bin:ro
+        - ./nginx/auth:/auth:ro
+      networks:
+        - internal_B
     web:
-      image: nginx:alpine
+      image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
       restart: unless-stopped
       volumes:
         - ./nginx/foundry.conf:/etc/nginx/templates/default.conf.template:ro
-        - ./nginx/auth:/etc/nginx/auth:ro
         - ./nginx/critical_fail.html:/var/www/critical_fail.html:ro
+        - ./nginx/vttctl:/etc/nginx/vttctl:ro
       ports:
         - "${NGINX_DEV_PORT}:80/tcp"
+      # Recreated by `vttctl start` when the nginx config changes.
+      labels:
+        - "io.vttctl.config=${NGINX_CONFIG_SHA256:-}"
       networks:
        - internal_B
 

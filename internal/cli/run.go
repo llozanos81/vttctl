@@ -8,7 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/llozanos81/vttctl/internal/config"
 	"github.com/llozanos81/vttctl/internal/docker"
+	"github.com/llozanos81/vttctl/internal/traefik"
 )
 
 func (a *App) startCmd() *cobra.Command {
@@ -36,33 +38,133 @@ func (a *App) start(ctx context.Context) error {
 	if err := a.Docker.Compose(ctx, false, "up", "-d", "--remove-orphans"); err != nil {
 		return err
 	}
-	if a.nginxChanged {
-		a.Log.Infof("Restarting nginx to apply its updated configuration ...")
-		if err := a.Docker.Compose(ctx, false, "restart", docker.WebService); err != nil {
-			return err
-		}
-	}
-	if !a.Cfg.WebAdmin {
-		// Profiles hide a disabled service from Compose, so remove an agent
-		// left running from when WEB_ADMIN was true.
-		if id, _ := a.Docker.Container(ctx, docker.ProdProject, docker.AgentService); id != "" {
-			if err := a.Docker.RemoveContainer(ctx, id); err != nil {
-				a.Log.Warnf("Could not remove the backups agent: %v", err)
-			}
-		}
-	}
+	a.removeDisabledAgent(ctx)
 	if a.Cfg.DevEnabled {
 		if err := a.Docker.Compose(ctx, true, "up", "-d", "--remove-orphans"); err != nil {
 			return err
 		}
-		if a.nginxChanged {
-			if err := a.Docker.Compose(ctx, true, "restart", docker.WebService); err != nil {
-				return err
-			}
-		}
 	}
 	a.Log.OKf("FoundryVTT %s started: %s", v, a.Cfg.PublicURL())
 	return nil
+}
+
+// removeDisabledAgent removes an /admin agent left running from when
+// WEB_ADMIN was true: profiles hide a disabled service from Compose.
+func (a *App) removeDisabledAgent(ctx context.Context) {
+	if a.Cfg.WebAdmin {
+		return
+	}
+	if id, _ := a.Docker.Container(ctx, docker.ProdProject, docker.AgentService); id != "" {
+		if err := a.Docker.RemoveContainer(ctx, id); err != nil {
+			a.Log.Warnf("Could not remove the /admin agent: %v", err)
+		}
+	}
+}
+
+func (a *App) refreshCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "refresh",
+		GroupID: "setup",
+		Short:   "Apply a newly installed vttctl to this install, without stopping FoundryVTT",
+		Long: `Apply a newly installed vttctl to this install. install.sh runs it for you
+after an upgrade.
+
+It rewrites the managed files in ~/.vttctl and installs the new binary for
+the login service and the /admin agent. If FoundryVTT is running, it
+recreates nginx, the login service, the ddb proxy and the /admin agent when
+they changed. FoundryVTT itself keeps running: if its container settings
+changed, vttctl says so and they apply at the next ` + "`vttctl restart`" + `.
+
+Without a vttctl install (no .env yet) it does nothing.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return a.refresh(cmd.Context()) },
+	}
+}
+
+func (a *App) refresh(ctx context.Context) error {
+	if errors.Is(a.cfgErr, config.ErrNotFound) {
+		a.Log.Infof("No vttctl install in %s yet; nothing to update. Run `vttctl validate` to set one up.", a.Paths.Home)
+		return nil
+	}
+	if a.cfgErr != nil {
+		return a.cfgErr
+	}
+	if err := a.ensureRuntime(ctx); err != nil {
+		return err
+	}
+	restartNeeded, err := a.applyServices(ctx)
+	if err != nil {
+		return err
+	}
+	if restartNeeded {
+		a.Log.Warnf("FoundryVTT's container settings changed; run `vttctl restart` when no one is playing to apply them.")
+	}
+	a.Log.OKf("vttctl %s is in use.", a.Version)
+	return nil
+}
+
+// applyServices recreates the running nginx, login service, ddb proxy,
+// /admin agent and Traefik if their configuration changed, without
+// touching FoundryVTT. It reports whether FoundryVTT's own container is
+// outdated. Call ensureRuntime first.
+func (a *App) applyServices(ctx context.Context) (bool, error) {
+	restartNeeded := false
+	for _, dev := range []bool{false, true} {
+		if dev && !a.Cfg.DevEnabled {
+			continue
+		}
+		project := docker.ProdProject
+		if dev {
+			project = docker.DevProject
+		}
+		if id, err := a.Docker.Container(ctx, project, docker.WebService); err != nil {
+			return false, err
+		} else if id == "" {
+			if !dev {
+				a.Log.Infof("FoundryVTT is not running; the update applies at the next `vttctl start`.")
+			}
+			continue
+		}
+		services := []string{docker.WebService, docker.AuthService}
+		if !dev {
+			services = append(services, docker.DdbService)
+			if a.Cfg.WebAdmin {
+				services = append(services, docker.AgentService)
+			}
+			if a.Cfg.Traefik == config.TraefikManaged {
+				services = append(services, traefik.Service)
+			}
+		}
+		// --no-deps keeps Compose away from the app service: recreating it
+		// would disconnect the players.
+		if err := a.Docker.Compose(ctx, dev, append([]string{"up", "-d", "--no-deps"}, services...)...); err != nil {
+			return false, err
+		}
+		if a.appOutdated(ctx, dev, project) {
+			restartNeeded = true
+		}
+	}
+	a.removeDisabledAgent(ctx)
+	return restartNeeded, nil
+}
+
+// appOutdated reports whether the running app container differs from what
+// the Compose file now describes, so `up` would recreate it.
+func (a *App) appOutdated(ctx context.Context, dev bool, project string) bool {
+	id, err := a.Docker.Container(ctx, project, docker.AppService)
+	if err != nil || id == "" {
+		return false
+	}
+	want, err := a.Docker.ServiceConfigHash(ctx, dev, docker.AppService)
+	if err != nil {
+		a.Log.Debugf("compose config --hash: %v", err)
+		return false
+	}
+	have, err := a.Docker.ContainerLabel(ctx, id, "com.docker.compose.config-hash")
+	if err != nil || have == "" {
+		return false
+	}
+	return have != want
 }
 
 func (a *App) stopCmd() *cobra.Command {

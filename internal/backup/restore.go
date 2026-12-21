@@ -76,6 +76,12 @@ func Restore(ctx context.Context, d *docker.Client, archive, volume string, uid,
 	if err := run(nil, "chown", "-R", owner, "/source"); err != nil {
 		return fmt.Errorf("chown volume %s: %w", volume, err)
 	}
+	// Archives made elsewhere may carry directories without the execute
+	// bit (or read-only files); FoundryVTT then cannot create Data/systems
+	// and does not start.
+	if err := run(nil, "chmod", "-R", "u+rwX", "/source"); err != nil {
+		return fmt.Errorf("chmod volume %s: %w", volume, err)
+	}
 	return nil
 }
 

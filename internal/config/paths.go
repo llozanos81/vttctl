@@ -82,6 +82,50 @@ func (p Paths) Uploads() string { return p.join("backups", "uploads") }
 // AgentBinary is the copy of vttctl that the Compose agent service runs.
 func (p Paths) AgentBinary() string { return p.join("bin", "vttctl") }
 
+// NginxConfig lists the managed nginx files mounted into the web containers.
+func (p Paths) NginxConfig() []string {
+	return []string{
+		p.join("docker", "nginx", "foundry.conf"), p.join("docker", "nginx", "critical_fail.html"),
+		p.NginxSourcesHTTP(), p.NginxSourcesServer(),
+	}
+}
+
+// NginxIncludes is the directory of generated nginx includes, mounted at
+// /etc/nginx/vttctl in the web containers.
+func (p Paths) NginxIncludes() string { return p.join("docker", "nginx", "vttctl") }
+
+// NginxSourcesHTTP is the generated geo block of allowed source addresses
+// (CLOUDFLARE_ONLY), included in nginx's http context.
+func (p Paths) NginxSourcesHTTP() string {
+	return p.join("docker", "nginx", "vttctl", "sources-http.conf")
+}
+
+// NginxSourcesServer is the generated source check and real-IP setup,
+// included in the nginx server block.
+func (p Paths) NginxSourcesServer() string {
+	return p.join("docker", "nginx", "vttctl", "sources-server.conf")
+}
+
+// CloudflareIPs is the saved list of Cloudflare's proxy addresses.
+func (p Paths) CloudflareIPs() string { return p.join("cloudflare", "ips.txt") }
+
+// AgentBinaryVersion records the version of AgentBinary, so an older vttctl
+// never replaces a newer one installed by `vttctl self-update`.
+func (p Paths) AgentBinaryVersion() string { return p.join("bin", "vttctl.version") }
+
+// Logs holds vttctl's own log (vttctl.log) and the logs of finished
+// /admin jobs (jobs/<id>.log).
+func (p Paths) Logs() string { return p.join("logs") }
+
+// LogFile is the log every vttctl command appends to.
+func (p Paths) LogFile() string { return p.join("logs", "vttctl.log") }
+
+// JobLogs holds the output of finished /admin jobs.
+func (p Paths) JobLogs() string { return p.join("logs", "jobs") }
+
+// Systemd holds the generated systemd units (`vttctl service install`).
+func (p Paths) Systemd() string { return p.join("systemd") }
+
 // AdminHtpasswd protects the /admin web interface.
 func (p Paths) AdminHtpasswd() string { return p.join("docker", "nginx", "auth", "admin.htpasswd") }
 
@@ -91,10 +135,20 @@ func (p Paths) Secrets() string { return p.join("secrets") }
 // Htpasswd protects the /backups page.
 func (p Paths) Htpasswd() string { return p.join("docker", "nginx", "auth", "backups.htpasswd") }
 
+// ComposeTraefik is the Compose override generated from the TRAEFIK keys.
+func (p Paths) ComposeTraefik() string { return p.join("docker", "docker-compose.traefik.yml") }
+
+// TraefikDynamic is the managed Traefik's directory of route files.
+func (p Paths) TraefikDynamic() string { return p.join("traefik", "dynamic") }
+
+// TraefikACME holds the managed Traefik's acme.json (certificates and the
+// Let's Encrypt account key).
+func (p Paths) TraefikACME() string { return p.join("traefik", "acme") }
+
 // Dirs lists the directories vttctl creates.
 func (p Paths) Dirs() []string {
 	return []string{
 		p.Home, p.Downloads(), p.Foundry(), p.Backups(), p.NativeBackups(), p.Uploads(), p.join("bin"),
-		p.join("docker", "nginx", "auth"),
+		p.join("docker", "nginx", "auth"), p.NginxIncludes(), p.Logs(),
 	}
 }

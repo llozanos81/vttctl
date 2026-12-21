@@ -6,17 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/llozanos81/vttctl/internal/config"
 	"github.com/llozanos81/vttctl/internal/execx"
 )
 
 // AgentImage runs the vttctl agent and admin jobs. It provides the docker
 // CLI and Compose plugin that vttctl drives.
-const AgentImage = "docker:29-cli"
+const AgentImage = "docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439"
 
 // Job labels identify admin job containers.
 const (
@@ -149,11 +151,62 @@ func exitCode(status string) int {
 	return n
 }
 
-// Logs returns a job's combined output.
+// Logs returns a job's combined output: from its container, or from
+// ~/.vttctl/logs/jobs/<id>.log once the container was pruned.
 func (j Jobs) Logs(ctx context.Context, id string) (string, error) {
 	var b bytes.Buffer
 	err := j.C.Runner.Run(ctx, execx.Cmd{Name: "docker", Args: []string{"logs", "--tail", "2000", jobName(id)}, Stdout: &b, Stderr: &b})
+	if err != nil {
+		if saved, rerr := os.ReadFile(j.logPath(id)); rerr == nil {
+			return string(saved), nil
+		}
+	}
 	return b.String(), err
+}
+
+func (j Jobs) logPath(id string) string { return filepath.Join(j.C.Paths.JobLogs(), id+".log") }
+
+// MaxJobLogs is how many saved job logs ~/.vttctl/logs/jobs keeps.
+const MaxJobLogs = 500
+
+// saveLog writes a finished job's output under ~/.vttctl/logs/jobs, so it
+// outlives its container.
+func (j Jobs) saveLog(ctx context.Context, job JobInfo) error {
+	var b bytes.Buffer
+	if err := j.C.Runner.Run(ctx, execx.Cmd{Name: "docker", Args: []string{"logs", jobName(job.ID)}, Stdout: &b, Stderr: &b}); err != nil {
+		return fmt.Errorf("logs of job %s: %w", job.ID, err)
+	}
+	if err := os.MkdirAll(j.C.Paths.JobLogs(), 0o755); err != nil {
+		return err
+	}
+	head := fmt.Sprintf("# job %s: %s (%s), %s, exit code %d, started %s\n",
+		job.ID, job.Title, job.Action, job.State, job.ExitCode, job.Created.Format(time.RFC3339))
+	return config.WriteFileAtomic(j.logPath(job.ID), append([]byte(head), b.Bytes()...), 0o640)
+}
+
+// trimLogs keeps the newest MaxJobLogs saved job logs.
+func (j Jobs) trimLogs() {
+	entries, err := os.ReadDir(j.C.Paths.JobLogs())
+	if err != nil {
+		return
+	}
+	type file struct {
+		name string
+		mod  time.Time
+	}
+	var files []file
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && strings.HasSuffix(e.Name(), ".log") {
+			files = append(files, file{e.Name(), info.ModTime()})
+		}
+	}
+	if len(files) <= MaxJobLogs {
+		return
+	}
+	sort.Slice(files, func(a, b int) bool { return files[a].mod.After(files[b].mod) })
+	for _, f := range files[MaxJobLogs:] {
+		_ = os.Remove(filepath.Join(j.C.Paths.JobLogs(), f.name))
+	}
 }
 
 // Prune removes finished jobs beyond the newest Keep.
@@ -173,10 +226,15 @@ func (j Jobs) Prune(ctx context.Context) error {
 		}
 		finished++
 		if finished > keep {
+			// Keep the output: a container that cannot be saved stays.
+			if err := j.saveLog(ctx, job); err != nil {
+				return err
+			}
 			if err := j.C.RemoveContainer(ctx, jobName(job.ID)); err != nil {
 				return err
 			}
 		}
 	}
+	j.trimLogs()
 	return nil
 }

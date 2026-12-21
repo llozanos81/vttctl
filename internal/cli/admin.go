@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/llozanos81/vttctl/internal/backup"
 	"github.com/llozanos81/vttctl/internal/config"
@@ -31,11 +33,18 @@ func (a *App) adminLogin() login {
 	return login{a.Paths.AdminHtpasswd(), "Admin interface", "vttctl admin password"}
 }
 
-// ensureLogin creates a login with a random password the first time and
-// prints the password once.
+// ensureLogin creates a login with a random password the first time. The
+// password is shown on a terminal; otherwise (cron, /admin jobs) it is
+// saved to a private file in the secrets directory instead of a log.
+// Existing files are made private: only the auth service reads them.
 func (a *App) ensureLogin(l login) error {
 	if info, err := os.Stat(l.path); err == nil {
 		if !info.IsDir() && info.Size() > 0 {
+			if info.Mode().Perm() != loginFileMode {
+				if err := os.Chmod(l.path, loginFileMode); err != nil {
+					return fmt.Errorf("make %s private: %w", l.path, err)
+				}
+			}
 			return nil
 		}
 		if info.IsDir() { // created by Docker when the file was missing
@@ -51,10 +60,22 @@ func (a *App) ensureLogin(l login) error {
 	if err := writeLogin(l.path, "admin", pw); err != nil {
 		return err
 	}
-	a.Log.Warnf("%s login created: user admin, password %s", l.label, pw)
-	a.Log.Warnf("Store it now; change it with `%s`.", l.hint)
+	if a.stdoutIsTerminal() {
+		a.Log.Warnf("%s login created: user admin, password %s", l.label, pw)
+		a.Log.Warnf("Store it now; change it with `%s`.", l.hint)
+		return nil
+	}
+	file := filepath.Join(a.Paths.Secrets(), strings.TrimSuffix(filepath.Base(l.path), ".htpasswd")+"-password.txt")
+	_ = os.Remove(file) // left over from an earlier login
+	if err := writeSecretFile(file, pw); err != nil {
+		return err
+	}
+	a.Log.Warnf("%s login created for user admin. Not a terminal, so the password was saved to %s: read it, then delete the file. Change it with `%s`.", l.label, file, l.hint)
 	return nil
 }
+
+// loginFileMode keeps password hashes away from other local users.
+const loginFileMode = 0o600
 
 func writeLogin(path, user, pw string) error {
 	line, err := backup.HtpasswdLine(user, pw)
@@ -64,7 +85,30 @@ func writeLogin(path, user, pw string) error {
 	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
 		return err
 	}
-	return config.WriteFileAtomic(path, []byte(line), 0o644)
+	return config.WriteFileAtomic(path, []byte(line), loginFileMode)
+}
+
+// writeSecretFile stores a generated password in a new private file. It
+// refuses to overwrite: the path is chosen by the caller (or the agent).
+func writeSecretFile(path, pw string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // path from the CLI user or the agent
+	if err != nil {
+		return fmt.Errorf("write password file: %w", err)
+	}
+	if _, err := fmt.Fprintln(f, pw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("write password file: %w", err)
+	}
+	return f.Close()
+}
+
+func (a *App) stdoutIsTerminal() bool {
+	f, ok := a.Stdout.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func dirOf(p string) string {
@@ -76,7 +120,7 @@ func dirOf(p string) string {
 
 // passwordCmd builds `password` subcommands for a login.
 func (a *App) passwordCmd(get func() login, short string) *cobra.Command {
-	var user string
+	var user, outFile, pwFile string
 	var generate, fromStdin bool
 	cmd := &cobra.Command{
 		Use:   "password",
@@ -84,15 +128,23 @@ func (a *App) passwordCmd(get func() login, short string) *cobra.Command {
 		Long: short + `.
 
 Without flags the new password is asked twice on the terminal. --generate
-(or --reset) creates a random one and prints it; --stdin reads it from
-standard input for scripts. The password is stored as a SHA-512 crypt hash
-and applies immediately, without restarting nginx.`,
+(or --reset) creates a random one and prints only the password on standard
+output, never in the log; with --output-file it is written to a new private
+file instead. --stdin reads it from standard input for scripts, and
+--password-file from a private file that is deleted after reading (used by
+/admin, so the password never appears in a process list). The
+password is stored as a SHA-512 crypt hash and applies immediately, without
+restarting nginx.`,
 		Example: `  vttctl admin password             # type a new password
   vttctl admin password --reset     # forgot it: print a new random one
+  PW=$(vttctl backup password --generate)
   echo "$PW" | vttctl admin password --stdin`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l := get()
+			if outFile != "" && !generate {
+				return errors.New("--output-file needs --generate")
+			}
 			var pw string
 			var err error
 			switch {
@@ -100,6 +152,16 @@ and applies immediately, without restarting nginx.`,
 				if pw, err = backup.RandomString(20, passwordAlphabet); err != nil {
 					return err
 				}
+			case pwFile != "":
+				data, rerr := os.ReadFile(pwFile)
+				if rerr != nil {
+					return fmt.Errorf("read password file: %w", rerr)
+				}
+				if err := os.Remove(pwFile); err != nil {
+					return fmt.Errorf("delete password file: %w", err)
+				}
+				pw, _, _ = strings.Cut(string(data), "\n")
+				pw = strings.TrimRight(pw, "\r")
 			case fromStdin:
 				line, rerr := bufio.NewReader(a.Stdin).ReadString('\n')
 				if rerr != nil && line == "" {
@@ -121,8 +183,13 @@ and applies immediately, without restarting nginx.`,
 			if err := writeLogin(l.path, user, pw); err != nil {
 				return err
 			}
-			if generate {
-				a.Log.Warnf("%s login: user %s, password %s", l.label, user, pw)
+			switch {
+			case generate && outFile != "":
+				if err := writeSecretFile(outFile, pw); err != nil {
+					return err
+				}
+			case generate:
+				fmt.Fprintln(a.Stdout, pw)
 			}
 			a.Log.OKf("%s login updated for user %s.", l.label, user)
 			return nil
@@ -132,8 +199,10 @@ and applies immediately, without restarting nginx.`,
 	cmd.Flags().BoolVar(&generate, "generate", false, "generate a random password and print it")
 	cmd.Flags().BoolVar(&generate, "reset", false, "same as --generate")
 	cmd.Flags().BoolVar(&fromStdin, "stdin", false, "read the password from standard input")
-	cmd.MarkFlagsMutuallyExclusive("generate", "stdin")
-	cmd.MarkFlagsMutuallyExclusive("reset", "stdin")
+	cmd.Flags().StringVar(&outFile, "output-file", "", "with --generate, write the password to this new private file instead of standard output")
+	cmd.Flags().StringVar(&pwFile, "password-file", "", "read the password from this private file and delete it")
+	cmd.MarkFlagsMutuallyExclusive("generate", "stdin", "password-file")
+	cmd.MarkFlagsMutuallyExclusive("reset", "stdin", "password-file")
 	return cmd
 }
 
@@ -146,7 +215,7 @@ func (a *App) adminCmd() *cobra.Command {
 builds, upgrades, start/stop, backups, uploads and restores. It needs
 WEB_ADMIN=true (the default) and its own login, separate from /backups.`,
 	}
-	cmd.AddCommand(a.passwordCmd(a.adminLogin, "Set or reset the login for the /admin web interface"))
+	cmd.AddCommand(a.passwordCmd(a.adminLogin, "Set or reset the login for the /admin web interface"), a.adminRestartCmd())
 	return cmd
 }
 

@@ -5,20 +5,25 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
 	"github.com/llozanos81/vttctl/internal/backup"
+	"github.com/llozanos81/vttctl/internal/cloudflare"
 	"github.com/llozanos81/vttctl/internal/config"
 	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/execx"
@@ -26,7 +31,9 @@ import (
 	"github.com/llozanos81/vttctl/internal/home"
 	"github.com/llozanos81/vttctl/internal/logx"
 	"github.com/llozanos81/vttctl/internal/prompt"
+	"github.com/llozanos81/vttctl/internal/selfupdate"
 	"github.com/llozanos81/vttctl/internal/status"
+	"github.com/llozanos81/vttctl/internal/traefik"
 )
 
 // needsEnv marks commands that require an existing, valid .env.
@@ -35,28 +42,48 @@ const needsEnv = "vttctl/needs-env"
 // App carries the dependencies shared by all commands. Tests replace the
 // Runner, HTTP client, streams and clock.
 type App struct {
-	Runner      execx.Runner
-	HTTP        *http.Client
-	Stdin       io.Reader
-	Stdout      io.Writer
-	Stderr      io.Writer
+	Runner execx.Runner
+	HTTP   *http.Client
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	// LogFile receives a copy of every log line; nil means
+	// ~/.vttctl/logs/vttctl.log.
+	LogFile     io.Writer
 	Now         func() time.Time
 	Version     string
 	Color       bool
 	PublicIPURL string
 	// StatusURL overrides http://localhost:<NGINX_PROD_PORT>/api/status.
 	StatusURL string
+	// CloudflareURL overrides Cloudflare's address list API (tests).
+	CloudflareURL string
+	// ReleaseAPI and ReleaseBase override GitHub's latest-release API and
+	// the release download directory (tests).
+	ReleaseAPI, ReleaseBase string
+	// Exec replaces the process with another program (syscall.Exec); nil
+	// disables delegating to a newer ~/.vttctl/bin/vttctl (tests).
+	Exec func(argv0 string, argv, env []string) error
+	// Args are the command-line arguments, without the program name.
+	Args []string
+	// DoHURL overrides the public DNS-over-HTTPS resolver, RootCAs the
+	// certificate pool and Screenshot the Chromium renderer of
+	// `vttctl troubleshoot` (tests).
+	DoHURL     string
+	RootCAs    *x509.CertPool
+	Screenshot func(ctx context.Context, url, path string) error
 	// Executable returns the running binary, which is copied into the home
 	// directory for the backups agent. Nil skips the copy (tests).
 	Executable func() (string, error)
 
-	// nginxChanged is set when ensureRuntime rewrote nginx files; running
-	// web containers keep the old files until they restart.
-	nginxChanged bool
-
 	homeFlag string
 	yes      bool
 	debug    bool
+
+	// The latest vttctl release, cached by the /admin agent.
+	latestMu  sync.Mutex
+	latestAt  time.Time
+	latestTag string
 
 	Paths  config.Paths
 	Cfg    config.Config
@@ -79,6 +106,8 @@ func NewApp(version string) *App {
 		Color:       term.IsTerminal(int(os.Stderr.Fd())),
 		PublicIPURL: "https://4.ident.me",
 		Executable:  os.Executable,
+		Exec:        syscall.Exec,
+		Args:        os.Args[1:],
 	}
 }
 
@@ -113,12 +142,12 @@ All files live in ~/.vttctl (override with --home or VTTCTL_HOME).`,
 		&cobra.Group{ID: "info", Title: "Information:"},
 	)
 	root.AddCommand(
-		a.validateCmd(), a.wizardCmd(), a.configCmd(), a.adminCmd(), a.migrateCmd(), a.defaultCmd(), a.upgradeCmd(),
+		a.validateCmd(), a.refreshCmd(), a.selfUpdateCmd(), a.serviceCmd(), a.wizardCmd(), a.traefikCmd(), a.cloudflareCmd(), a.configCmd(), a.adminCmd(), a.migrateCmd(), a.defaultCmd(), a.upgradeCmd(),
 		a.downloadCmd(), a.extractCmd(), a.buildCmd(), a.cleanupCmd(),
 		a.startCmd(), a.stopCmd(), a.restartCmd(), a.reloadCmd(), a.logsCmd(),
-		a.attachCmd(), a.monitorCmd(), a.cleanCmd(),
-		a.backupCmd(), a.restoreCmd(), a.restoreTarCmd(), a.restoreDevCmd(), a.serveCmd(),
-		a.infoCmd(), a.statusCmd(), a.diagCmd(), a.webCmd(), a.versionCmd(),
+		a.attachCmd(), a.monitorCmd(), a.cleanCmd(), a.devCmd(),
+		a.backupCmd(), a.restoreCmd(), a.restoreTarCmd(), a.restoreDevCmd(), a.serveCmd(), a.serveAuthCmd(),
+		a.infoCmd(), a.statusCmd(), a.systemCmd(), a.troubleshootCmd(), a.diagCmd(), a.webCmd(), a.versionCmd(),
 		a.docsCmd(),
 	)
 	return root
@@ -131,8 +160,15 @@ func (a *App) setup(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	a.Paths = config.Paths{Home: h}
-	a.nginxChanged = false
+	if err := a.delegate(); err != nil {
+		return fmt.Errorf("run %s: %w", a.Paths.AgentBinary(), err)
+	}
 	a.Log = logx.New(a.Stderr, a.Color, a.debug)
+	logFile := a.LogFile
+	if logFile == nil {
+		logFile = logx.NewFile(a.Paths.LogFile())
+	}
+	a.Log.WithFile(logFile, strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()+" "))
 	a.Prompt = prompt.New(a.Stdin, a.Stderr, a.yes)
 	a.Cfg, a.cfgErr = config.Load(a.Paths.Env())
 	if a.cfgErr != nil && cmd.Annotations[needsEnv] == "true" {
@@ -153,6 +189,11 @@ func (a *App) newDocker() {
 	a.Docker = &docker.Client{
 		Runner: runner, Paths: a.Paths, Cfg: a.Cfg,
 		Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr,
+	}
+	if a.Cfg.CloudflareOnly {
+		if l, err := cloudflare.Load(a.Paths.CloudflareIPs()); err == nil {
+			a.Docker.Cloudflare = l.Strings()
+		}
 	}
 }
 
@@ -199,9 +240,6 @@ func (a *App) ensureRuntime(ctx context.Context) error {
 	}
 	for _, w := range written {
 		a.Log.Debugf("Updated %s", w)
-		if strings.Contains(w, string(filepath.Separator)+"nginx"+string(filepath.Separator)) {
-			a.nginxChanged = true
-		}
 	}
 	if err := a.ensureLogin(a.backupsLogin()); err != nil {
 		return err
@@ -212,7 +250,17 @@ func (a *App) ensureRuntime(ctx context.Context) error {
 		}
 	}
 	if err := a.installAgentBinary(); err != nil {
-		return fmt.Errorf("install the backups agent: %w", err)
+		return fmt.Errorf("install vttctl for the auth and agent services: %w", err)
+	}
+	cf, err := a.cloudflareList()
+	if err != nil {
+		return err
+	}
+	if err := a.writeSourceRules(cf.Ranges); err != nil {
+		return fmt.Errorf("write the nginx source rules: %w", err)
+	}
+	if err := a.writeTraefikFiles(cf.Ranges); err != nil {
+		return fmt.Errorf("write Traefik configuration: %w", err)
 	}
 	// Without index.html nginx answers /backups with 403 until the first
 	// backup exists.
@@ -231,13 +279,78 @@ func (a *App) ensureRuntime(ctx context.Context) error {
 	} else if created {
 		a.Log.Infof("Created Docker network %s.", docker.Network)
 	}
+	// Another Traefik's network belongs to it: never create it.
+	if n := a.Cfg.TraefikNetwork; a.Cfg.Traefik == config.TraefikExternal && n != docker.Network && !a.Docker.NetworkExists(ctx, n) {
+		return fmt.Errorf("TRAEFIK_NETWORK %s does not exist: start your Traefik, or run `vttctl traefik setup`", n)
+	}
 	return nil
 }
 
+// cloudflareList is the saved Cloudflare address list, or the built-in one.
+func (a *App) cloudflareList() (cloudflare.List, error) {
+	l, err := cloudflare.Load(a.Paths.CloudflareIPs())
+	if err != nil {
+		return l, fmt.Errorf("%w: fix it with `vttctl cloudflare set` or `vttctl cloudflare update`", err)
+	}
+	return l, nil
+}
+
+// writeSourceRules writes the nginx includes for CLOUDFLARE_ONLY. With
+// TRAEFIK=managed the managed Traefik checks the source instead, because
+// nginx only sees Traefik's address.
+func (a *App) writeSourceRules(cf []netip.Prefix) error {
+	nginx := a.Cfg.CloudflareOnly && a.Cfg.Traefik != config.TraefikManaged
+	if err := os.MkdirAll(a.Paths.NginxIncludes(), 0o755); err != nil {
+		return err
+	}
+	if err := writeIfChanged(a.Paths.NginxSourcesHTTP(), cloudflare.NginxHTTP(nginx, cf), 0o644); err != nil {
+		return err
+	}
+	return writeIfChanged(a.Paths.NginxSourcesServer(), cloudflare.NginxServer(nginx, cf), 0o644)
+}
+
+// writeTraefikFiles writes the Compose override for the TRAEFIK mode and,
+// for the managed Traefik, its routes and certificate directory.
+func (a *App) writeTraefikFiles(cf []netip.Prefix) error {
+	override, err := traefik.Override(a.Cfg, cf)
+	if err != nil {
+		return err
+	}
+	if err := writeIfChanged(a.Paths.ComposeTraefik(), override, 0o644); err != nil {
+		return err
+	}
+	if a.Cfg.Traefik != config.TraefikManaged {
+		return nil
+	}
+	if err := os.MkdirAll(a.Paths.TraefikDynamic(), 0o755); err != nil {
+		return err
+	}
+	// acme.json holds the Let's Encrypt account key: keep it private.
+	if err := os.MkdirAll(a.Paths.TraefikACME(), 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(a.Paths.TraefikACME(), 0o700); err != nil {
+		return err
+	}
+	dyn, err := traefik.Dynamic(a.Cfg, cf)
+	if err != nil {
+		return err
+	}
+	return writeIfChanged(filepath.Join(a.Paths.TraefikDynamic(), "vttctl.yml"), dyn, 0o644)
+}
+
+// writeIfChanged writes data atomically unless the file already has it.
+func writeIfChanged(path string, data []byte, perm os.FileMode) error {
+	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
+		return nil
+	}
+	return config.WriteFileAtomic(path, data, perm)
+}
+
 // installAgentBinary copies this vttctl into ~/.vttctl/bin for the Compose
-// agent service, so the agent always runs the same version as the CLI.
+// auth and agent services, so they always run the same version as the CLI.
 func (a *App) installAgentBinary() error {
-	if !a.Cfg.WebAdmin || a.Executable == nil {
+	if a.Executable == nil {
 		return nil
 	}
 	self, err := a.Executable()
@@ -251,9 +364,15 @@ func (a *App) installAgentBinary() error {
 	if self == dst {
 		return nil
 	}
+	// Never replace a newer release installed by `self-update` (from
+	// /admin, which cannot update this copy).
+	if have := a.homeBinaryVersion(); selfupdate.Newer(have, a.Version) {
+		a.Log.Warnf("%s is vttctl %s, newer than this vttctl %s: keeping it. Update this copy with `vttctl self-update`.", dst, have, a.Version)
+		return nil
+	}
 	if dynamic, err := isDynamicELF(self); err == nil && dynamic {
-		a.Log.Warnf("This vttctl is dynamically linked, but the backups agent runs it in an Alpine container. " +
-			"Install a release binary or rebuild with CGO_ENABLED=0 to use upload and restore on the /backups page.")
+		a.Log.Warnf("This vttctl is dynamically linked, but the login service and the /admin agent run it in minimal containers. " +
+			"Install a release binary or rebuild with CGO_ENABLED=0, or /admin and /backups will not work.")
 		return nil
 	}
 	want, err := os.ReadFile(self)
@@ -267,7 +386,10 @@ func (a *App) installAgentBinary() error {
 		return err
 	}
 	a.Log.Debugf("Installing %s for the backups agent", dst)
-	return config.WriteFileAtomic(dst, want, 0o755)
+	if err := config.WriteFileAtomic(dst, want, 0o755); err != nil {
+		return err
+	}
+	return config.WriteFileAtomic(a.Paths.AgentBinaryVersion(), []byte(a.Version+"\n"), 0o644)
 }
 
 // isDynamicELF reports whether an executable needs a dynamic loader.

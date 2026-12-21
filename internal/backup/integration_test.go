@@ -133,3 +133,31 @@ func TestIntegrationRestoreForeignArchives(t *testing.T) {
 		})
 	}
 }
+
+// An archive whose directories lack the execute bit must still leave a
+// volume FoundryVTT (uid 3000) can write to.
+func TestIntegrationRestoreFixesModes(t *testing.T) {
+	ctx := context.Background()
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for _, h := range []*tar.Header{
+		{Name: "Data/", Mode: 0o644, Typeflag: tar.TypeDir},
+		{Name: "Data/worlds/", Mode: 0o600, Typeflag: tar.TypeDir},
+		{Name: "Data/worlds/w.txt", Mode: 0o400, Typeflag: tar.TypeReg, Size: 2},
+	} {
+		tw.WriteHeader(h)
+		if h.Size > 0 {
+			tw.Write([]byte("ok"))
+		}
+	}
+	tw.Close()
+	p := filepath.Join(t.TempDir(), "modes.tar")
+	os.WriteFile(p, b.Bytes(), 0o644)
+	dst := scratchVolume(t)
+	if err := Restore(ctx, realClient(), p, dst, 3000, 3000, RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inVolume(t, dst, "stat -c '%a %n' /v/Data /v/Data/worlds /v/Data/worlds/w.txt"); got != "744 /v/Data\n700 /v/Data/worlds\n600 /v/Data/worlds/w.txt" {
+		t.Errorf("modes after restore:\n%s", got)
+	}
+}

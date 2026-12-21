@@ -94,6 +94,7 @@ validate_variables() {
 
     echo "FQDN=${FQDN}"
     echo "PROXY_PORT=${PROXY_PORT}"
+    echo "PROXY_SSL=${PROXY_SSL:-}"
     echo " - Variable validation complete."
 }
 
@@ -117,7 +118,9 @@ update_options() {
     # Only update if file exists and is valid JSON
     if [ -f "${OPTIONS_FILE}" ] && jq empty "${OPTIONS_FILE}" >/dev/null 2>&1; then
         # Update only the known fields in existing valid JSON
-        if ! jq --arg fqdn "${FQDN}" --arg port_str "${PROXY_PORT}" --arg upnp_str "${UPNP}" '.hostname = $fqdn | .proxyPort = ($port_str | tonumber) | .upnp = ($upnp_str == "true")' "${OPTIONS_FILE}" > "${OPTIONS_FILE}.tmp"; then
+        # PROXY_SSL (SSL_ENABLED) makes invitation links https://. Older
+        # vttctl versions do not send it: then proxySSL is left alone.
+        if ! jq --arg fqdn "${FQDN}" --arg port_str "${PROXY_PORT}" --arg upnp_str "${UPNP}" --arg ssl_str "${PROXY_SSL:-}" '.hostname = $fqdn | .proxyPort = ($port_str | tonumber) | .upnp = ($upnp_str == "true") | if $ssl_str == "" then . else .proxySSL = ($ssl_str == "true") end' "${OPTIONS_FILE}" > "${OPTIONS_FILE}.tmp"; then
             echo " - Warning: Failed to update options.json, leaving existing file unchanged"
         else
             mv "${OPTIONS_FILE}.tmp" "${OPTIONS_FILE}"

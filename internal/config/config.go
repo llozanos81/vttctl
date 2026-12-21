@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,7 +26,27 @@ var Keys = []string{
 	"NGINX_PROD_PORT", "NGINX_DEV_PORT", "PUBLIC_PROD_PORT", "SSL_ENABLED",
 	"HOSTNAME", "DOMAIN", "DEFAULT_VER", "TIMEZONE",
 	"FOUNDRY_UID", "FOUNDRY_GID", "DEV_ENABLED", "WEB_ADMIN",
+	"TRUSTED_PROXIES",
+	"TRAEFIK", "TRAEFIK_NETWORK", "TRAEFIK_ENTRYPOINT", "TRAEFIK_CERTRESOLVER",
+	"ACME_EMAIL", "ACME_CA_SERVER",
+	"CLOUDFLARE_ONLY", "DEV_VER",
 }
+
+// Traefik modes (TRAEFIK in .env).
+const (
+	// TraefikExternal publishes FoundryVTT through a Traefik that is not
+	// managed by vttctl, with Docker labels. It is the default and, with
+	// the default network and entry point, matches vttctl before 1.0.
+	TraefikExternal = "external"
+	// TraefikManaged runs a Traefik for vttctl on ports 80 and 443, with
+	// a Let's Encrypt certificate.
+	TraefikManaged = "managed"
+	// TraefikOff publishes FoundryVTT only on NGINX_PROD_PORT.
+	TraefikOff = "off"
+)
+
+// DefaultACMEServer is Let's Encrypt's production directory.
+const DefaultACMEServer = "https://acme-v02.api.letsencrypt.org/directory"
 
 var versionRe = regexp.MustCompile(`^\d+\.\d+$`)
 
@@ -44,6 +65,43 @@ type Config struct {
 	DevEnabled     bool
 	// WebAdmin runs the agent behind the /admin web interface.
 	WebAdmin bool
+	// TrustedProxies lists reverse proxies (addresses or CIDRs, comma
+	// separated) whose X-Forwarded-For identifies the client for the
+	// failed-login lockout. Empty trusts no proxy.
+	TrustedProxies string
+	// Traefik is TraefikExternal, TraefikManaged or TraefikOff.
+	Traefik string
+	// TraefikNetwork is the Docker network an external Traefik reaches
+	// nginx on.
+	TraefikNetwork string
+	// TraefikEntrypoint is the external Traefik's entry point for the
+	// FoundryVTT router.
+	TraefikEntrypoint string
+	// TraefikCertResolver is the external Traefik's certificate resolver
+	// for the router; empty uses Traefik's default certificate.
+	TraefikCertResolver string
+	// ACMEEmail is the optional contact address for Let's Encrypt
+	// (managed Traefik).
+	ACMEEmail string
+	// ACMECAServer overrides the ACME directory URL (managed Traefik),
+	// for example Let's Encrypt's staging server.
+	ACMECAServer string
+	// CloudflareOnly accepts connections only from Cloudflare's proxies
+	// (and from loopback and private addresses), for a site whose DNS
+	// record is proxied by Cloudflare. The list of Cloudflare addresses is
+	// kept in ~/.vttctl/cloudflare/ips.txt (`vttctl cloudflare update`).
+	CloudflareOnly bool
+	// DevVer is the FoundryVTT version of the development instance; empty
+	// runs DefaultVer.
+	DevVer string
+}
+
+// DevVersion is the FoundryVTT version the development instance runs.
+func (c Config) DevVersion() string {
+	if c.DevVer != "" {
+		return c.DevVer
+	}
+	return c.DefaultVer
 }
 
 // Defaults returns the configuration used for keys missing from .env.
@@ -58,7 +116,19 @@ func Defaults() Config {
 		FoundryUID:     3000,
 		FoundryGID:     3000,
 		WebAdmin:       true,
+
+		Traefik:           TraefikExternal,
+		TraefikNetwork:    "frontend",
+		TraefikEntrypoint: "web",
 	}
+}
+
+// ACMEServer is ACME_CA_SERVER, or Let's Encrypt's production directory.
+func (c Config) ACMEServer() string {
+	if c.ACMECAServer != "" {
+		return c.ACMECAServer
+	}
+	return DefaultACMEServer
 }
 
 // FQDN is the public host name: HOSTNAME.DOMAIN, or whichever is set.
@@ -112,6 +182,16 @@ func (c Config) Values() map[string]string {
 		"FOUNDRY_GID":      strconv.Itoa(c.FoundryGID),
 		"DEV_ENABLED":      strconv.FormatBool(c.DevEnabled),
 		"WEB_ADMIN":        strconv.FormatBool(c.WebAdmin),
+		"TRUSTED_PROXIES":  c.TrustedProxies,
+
+		"TRAEFIK":              c.Traefik,
+		"TRAEFIK_NETWORK":      c.TraefikNetwork,
+		"TRAEFIK_ENTRYPOINT":   c.TraefikEntrypoint,
+		"TRAEFIK_CERTRESOLVER": c.TraefikCertResolver,
+		"ACME_EMAIL":           c.ACMEEmail,
+		"ACME_CA_SERVER":       c.ACMECAServer,
+		"CLOUDFLARE_ONLY":      strconv.FormatBool(c.CloudflareOnly),
+		"DEV_VER":              c.DevVer,
 	}
 }
 
@@ -162,6 +242,24 @@ func (c *Config) Set(key, value string) error {
 		return parseBool(&c.DevEnabled)
 	case "WEB_ADMIN":
 		return parseBool(&c.WebAdmin)
+	case "TRUSTED_PROXIES":
+		c.TrustedProxies = value
+	case "TRAEFIK":
+		c.Traefik = strings.ToLower(value)
+	case "TRAEFIK_NETWORK":
+		c.TraefikNetwork = value
+	case "TRAEFIK_ENTRYPOINT":
+		c.TraefikEntrypoint = value
+	case "TRAEFIK_CERTRESOLVER":
+		c.TraefikCertResolver = value
+	case "ACME_EMAIL":
+		c.ACMEEmail = value
+	case "ACME_CA_SERVER":
+		c.ACMECAServer = value
+	case "CLOUDFLARE_ONLY":
+		return parseBool(&c.CloudflareOnly)
+	case "DEV_VER":
+		c.DevVer = value
 	}
 	return nil // unknown keys are ignored
 }
@@ -185,10 +283,104 @@ func (c Config) Validate() error {
 	if c.DefaultVer != "" && !versionRe.MatchString(c.DefaultVer) {
 		errs = append(errs, fmt.Errorf("DEFAULT_VER: %q must look like 13.346", c.DefaultVer))
 	}
+	if c.DevVer != "" && !versionRe.MatchString(c.DevVer) {
+		errs = append(errs, fmt.Errorf("DEV_VER: %q must look like 13.346", c.DevVer))
+	}
 	if c.Hostname != "" && !validLabel(c.Hostname) {
 		errs = append(errs, fmt.Errorf("HOSTNAME: %q may only contain letters, digits and '-'", c.Hostname))
 	}
+	if c.Domain != "" && !domainRe.MatchString(c.Domain) {
+		errs = append(errs, fmt.Errorf("DOMAIN: %q may only contain letters, digits, '-', '_' and '.'", c.Domain))
+	}
+	if _, err := ParseTrustedProxies(c.TrustedProxies); err != nil {
+		errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %w", err))
+	}
+	errs = append(errs, c.validateTraefik()...)
 	return errors.Join(errs...)
+}
+
+var (
+	domainRe  = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?$`)
+	networkRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	nameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	emailRe   = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+	urlRe     = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$`)
+)
+
+func (c Config) validateTraefik() []error {
+	var errs []error
+	switch c.Traefik {
+	case TraefikExternal, TraefikManaged, TraefikOff:
+	default:
+		errs = append(errs, fmt.Errorf("TRAEFIK: %q must be external, managed or off", c.Traefik))
+	}
+	if !networkRe.MatchString(c.TraefikNetwork) {
+		errs = append(errs, fmt.Errorf("TRAEFIK_NETWORK: %q is not a Docker network name", c.TraefikNetwork))
+	}
+	if !nameRe.MatchString(c.TraefikEntrypoint) {
+		errs = append(errs, fmt.Errorf("TRAEFIK_ENTRYPOINT: %q may only contain letters, digits, '-' and '_'", c.TraefikEntrypoint))
+	}
+	if c.TraefikCertResolver != "" && !nameRe.MatchString(c.TraefikCertResolver) {
+		errs = append(errs, fmt.Errorf("TRAEFIK_CERTRESOLVER: %q may only contain letters, digits, '-' and '_'", c.TraefikCertResolver))
+	}
+	if c.ACMEEmail != "" && !emailRe.MatchString(c.ACMEEmail) {
+		errs = append(errs, fmt.Errorf("ACME_EMAIL: %q is not an email address", c.ACMEEmail))
+	}
+	if c.ACMECAServer != "" && !urlRe.MatchString(c.ACMECAServer) {
+		errs = append(errs, fmt.Errorf("ACME_CA_SERVER: %q is not an http(s) URL", c.ACMECAServer))
+	}
+	if c.CloudflareOnly && c.Traefik == TraefikExternal {
+		errs = append(errs, errors.New("CLOUDFLARE_ONLY needs TRAEFIK=off or managed: with your own Traefik, restrict the source addresses there (ipAllowList)"))
+	}
+	if c.Traefik == TraefikManaged {
+		if !c.SSLEnabled || c.PublicProdPort != 443 {
+			errs = append(errs, errors.New("TRAEFIK=managed serves HTTPS on port 443: set SSL_ENABLED=true and PUBLIC_PROD_PORT=443"))
+		}
+		if f := c.FQDN(); !PublicName(f) {
+			errs = append(errs, fmt.Errorf("TRAEFIK=managed needs a public DNS name for the Let's Encrypt certificate, not %q: set HOSTNAME and DOMAIN", f))
+		}
+		if c.NginxProdPort == 80 || c.NginxProdPort == 443 {
+			errs = append(errs, fmt.Errorf("NGINX_PROD_PORT: %d is used by Traefik with TRAEFIK=managed", c.NginxProdPort))
+		}
+	}
+	return errs
+}
+
+// PublicName reports whether name can have a public certificate: a DNS
+// name with a dot that is not an IP address or a local-only name.
+func PublicName(name string) bool {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	if _, err := netip.ParseAddr(name); err == nil || !strings.Contains(name, ".") {
+		return false
+	}
+	for _, local := range []string{".localhost", ".local", ".internal", ".lan", ".home.arpa", ".test", ".invalid", ".example"} {
+		if strings.HasSuffix(name, local) {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseTrustedProxies parses a comma-separated list of IP addresses and
+// CIDR prefixes. An empty string is an empty list.
+func ParseTrustedProxies(s string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, f := range strings.Split(s, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(f); err == nil {
+			out = append(out, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(f)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an IP address or CIDR", f)
+		}
+		out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+	}
+	return out, nil
 }
 
 func validLabel(s string) bool {

@@ -61,6 +61,12 @@ type Server struct {
 	DevEnabled bool
 	Version    string
 	Jobs       JobRunner
+	// Terminals runs the catalog's interactive commands; nil disables the
+	// terminal.
+	Terminals TerminalBackend
+	// Reports is the directory with `vttctl troubleshoot`'s report.json
+	// and screenshot.png.
+	Reports string
 	// Overview returns the dashboard data.
 	Overview func(ctx context.Context) (any, error)
 	// Refresh rewrites the /backups index.html and metadata.json.
@@ -72,6 +78,9 @@ type Server struct {
 
 	upload sync.Mutex // serializes upload writes
 	start  sync.Mutex // serializes job starts
+
+	termInit  sync.Once
+	termState *terminals
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
@@ -90,11 +99,22 @@ var jobIDRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$`)
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /admin/{$}", s.page)
+	mux.HandleFunc("GET /admin/vendor/{name}", s.vendor)
+	mux.HandleFunc("GET /admin/api/troubleshoot", s.troubleshootReport)
+	mux.HandleFunc("GET /admin/api/troubleshoot/screenshot", s.troubleshootScreenshot)
+	mux.HandleFunc("GET /admin/api/terminals", s.listTerminals)
+	mux.HandleFunc("POST /admin/api/terminals", s.startTerminal)
+	mux.HandleFunc("GET /admin/api/terminals/{id}/stream", s.streamTerminal)
+	mux.HandleFunc("POST /admin/api/terminals/{id}/input", s.inputTerminal)
+	mux.HandleFunc("POST /admin/api/terminals/{id}/resize", s.resizeTerminal)
+	mux.HandleFunc("DELETE /admin/api/terminals/{id}", s.closeTerminal)
 	mux.HandleFunc("GET /admin/api/overview", s.overview)
 	mux.HandleFunc("GET /admin/api/actions", s.actions)
 	mux.HandleFunc("GET /admin/api/jobs", s.listJobs)
 	mux.HandleFunc("GET /admin/api/jobs/{id}", s.jobDetail)
+	mux.HandleFunc("POST /admin/api/jobs/{id}/secret", s.jobSecret)
 	mux.HandleFunc("POST /admin/api/jobs", s.startJob)
+	mux.HandleFunc("POST /admin/api/preview", s.preview)
 	mux.HandleFunc("GET /admin/api/uploads/{name}", s.uploadStatus)
 	mux.HandleFunc("PUT /admin/api/uploads/{name}", s.uploadChunk)
 	mux.HandleFunc("POST /admin/api/uploads/{name}/complete", s.uploadComplete)
@@ -159,7 +179,7 @@ func FreeBytes(dir string) (uint64, error) {
 
 func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	_, _ = w.Write(adminPage)
 }
 
@@ -230,6 +250,38 @@ func (s *Server) newID() (string, error) {
 	return s.now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b), nil
 }
 
+// preview validates a job request and returns the vttctl command it would
+// run, without starting it or writing any file. Secrets are shown as
+// placeholders.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
+	var req jobRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request: %w", err))
+		return
+	}
+	act, ok := Find(req.Action, s.DevEnabled)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown action %q", req.Action))
+		return
+	}
+	if req.Params == nil {
+		req.Params = map[string]string{}
+	}
+	args, err := act.CommandLine(req.Params, s.Dir)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"command": "vttctl -y " + strings.Join(args, " "),
+		"title":   act.TitleFor(req.Params),
+		"confirm": act.ConfirmWord(req.Params),
+		"warning": act.Warning,
+		"danger":  act.Danger,
+	})
+}
+
 func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 	var req jobRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -244,6 +296,10 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Params == nil {
 		req.Params = map[string]string{}
+	}
+	if act.Terminal {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("%s needs a terminal: open it in the Terminal tab", act.ID))
+		return
 	}
 	if err := act.check(req.Params, s.Dir); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -277,10 +333,16 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	args, err := act.args(req.Params, func(url string) (string, error) { return s.writeSecret(id, url) })
+	args, err := act.args(req.Params, func(kind, value string) (string, error) { return s.writeSecret(id, kind, value) }, s.passwordFile(id))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
+	}
+	if act.Secret {
+		if err := s.prepareSecrets(); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	title := act.TitleFor(req.Params)
 	if err := s.Jobs.Start(ctx, id, act.ID, title, args); err != nil {
@@ -291,22 +353,65 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": docker.JobInfo{ID: id, Action: act.ID, Title: title, State: "running", Created: s.now()}})
 }
 
-// writeSecret stores a download URL for a job in a private file that
-// `vttctl download --url-file` deletes after reading. Old files are removed.
-func (s *Server) writeSecret(id, url string) (string, error) {
-	if err := os.MkdirAll(s.Secrets, 0o700); err != nil {
+// passwordFile is where a Secret job writes its password.
+func (s *Server) passwordFile(id string) string {
+	return filepath.Join(s.Secrets, id+".password")
+}
+
+// jobSecret returns a finished Secret job's password once and deletes it.
+// It is a POST (with the CSRF header) so that it cannot be triggered by a
+// cross-site page or prefetched.
+func (s *Server) jobSecret(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !jobIDRe.MatchString(id) {
+		writeError(w, http.StatusBadRequest, errors.New("invalid job id"))
+		return
+	}
+	p := s.passwordFile(id)
+	data, err := os.ReadFile(p) //nolint:gosec // id is validated
+	if err != nil {
+		writeError(w, http.StatusNotFound, errors.New("no password for this job: it was already shown, expired after an hour, or the job failed"))
+		return
+	}
+	if err := os.Remove(p); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("delete the password file: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"password": strings.TrimSpace(string(data))})
+}
+
+// writeSecret stores a download URL or a new password for a job in a
+// private file that vttctl deletes after reading (--url-file,
+// --password-file), so it never appears in argv, logs or job metadata.
+func (s *Server) writeSecret(id, kind, value string) (string, error) {
+	if err := s.prepareSecrets(); err != nil {
 		return "", err
 	}
-	if entries, err := os.ReadDir(s.Secrets); err == nil {
-		for _, e := range entries {
-			if info, err := e.Info(); err == nil && s.now().Sub(info.ModTime()) > time.Hour {
-				_ = os.Remove(filepath.Join(s.Secrets, e.Name()))
-			}
-		}
-	}
-	p := filepath.Join(s.Secrets, id+".url")
-	if err := os.WriteFile(p, []byte(url+"\n"), 0o600); err != nil {
+	p := filepath.Join(s.Secrets, id+"."+kind)
+	if err := os.WriteFile(p, []byte(value+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return p, nil
+}
+
+// prepareSecrets creates the private secrets directory and removes job
+// files (URLs, passwords) older than an hour.
+func (s *Server) prepareSecrets() error {
+	if err := os.MkdirAll(s.Secrets, 0o700); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(s.Secrets)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if !strings.HasSuffix(n, ".url") && !strings.HasSuffix(n, ".password") && !strings.HasSuffix(n, ".newpassword") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && s.now().Sub(info.ModTime()) > time.Hour {
+			_ = os.Remove(filepath.Join(s.Secrets, n))
+		}
+	}
+	return nil
 }

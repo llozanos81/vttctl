@@ -26,7 +26,12 @@ func TestVarsContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "FQDN=vtt.example.com\nPROXY_PORT=443\nUPNP=false\n"; string(raw) != want {
+	if want := "FQDN=vtt.example.com\nPROXY_PORT=443\nUPNP=false\nPROXY_SSL=false\n"; string(raw) != want {
+		t.Errorf("VARS = %q, want %q", raw, want)
+	}
+	cfg.SSLEnabled = true
+	raw, _ = base64.StdEncoding.DecodeString(Vars(cfg))
+	if want := "FQDN=vtt.example.com\nPROXY_PORT=443\nUPNP=false\nPROXY_SSL=true\n"; string(raw) != want {
 		t.Errorf("VARS = %q, want %q", raw, want)
 	}
 }

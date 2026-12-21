@@ -4,148 +4,392 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark light">
 <title>VTTctl admin</title>
 <style>
-:root { --bg:#16181d; --panel:#20232b; --line:#323743; --text:#e6e6e6; --muted:#9aa0ab; --accent:#ff6400; --ok:#3fb950; --bad:#f85149; --warn:#d29922; }
-* { box-sizing: border-box; }
-body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
-header { display:flex; align-items:center; gap:1em; padding:.7em 1.2em; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
-header h1 { font-size:1.15em; margin:0; }
+:root { --bg:#14161b; --panel:#1e2129; --panel2:#262a34; --line:#343a47; --text:#e7e9ee; --muted:#9aa1ad; --accent:#ff6400; --ok:#3fb950; --bad:#f85149; --warn:#d29922; --info:#58a6ff; --code:#0d0f13; }
+@media (prefers-color-scheme: light) {
+  :root { --bg:#f5f6f8; --panel:#ffffff; --panel2:#f0f2f5; --line:#d7dbe2; --text:#1d2129; --muted:#5d6573; --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700; --info:#0969da; --code:#f6f8fa; }
+}
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+a { color:var(--info); }
+code, pre, .mono { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+header { display:flex; align-items:center; gap:.8em; padding:.6em 1.2em; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; position:sticky; top:0; z-index:5; }
+header h1 { font-size:1.1em; margin:0; white-space:nowrap; }
+header h1 span { color:var(--accent); }
 header .sp { flex:1; }
-nav { display:flex; gap:.3em; padding:.5em 1.2em; border-bottom:1px solid var(--line); flex-wrap:wrap; }
-nav button { background:none; border:1px solid transparent; color:var(--muted); padding:.35em .9em; border-radius:6px; cursor:pointer; font:inherit; }
-nav button.on { color:var(--text); border-color:var(--line); background:var(--panel); }
-main { padding:1em 1.2em; max-width:1200px; margin:auto; }
+header a { color:var(--muted); text-decoration:none; } header a:hover { color:var(--text); }
+#hdr-job { display:none; cursor:pointer; } #hdr-job.on { display:inline-flex; align-items:center; gap:.4em; }
+.spin { width:.9em; height:.9em; border:2px solid var(--warn); border-right-color:transparent; border-radius:50%; display:inline-block; animation:spin 1s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+nav { display:flex; gap:.2em; padding:.4em 1.2em; border-bottom:1px solid var(--line); overflow-x:auto; background:var(--panel); }
+nav button { background:none; border:0; border-bottom:2px solid transparent; color:var(--muted); padding:.45em .8em; cursor:pointer; font:inherit; white-space:nowrap; }
+nav button:hover { color:var(--text); }
+nav button.on { color:var(--text); border-bottom-color:var(--accent); }
+main { padding:1em 1.2em 3em; max-width:1240px; margin:auto; }
 section.tab { display:none; } section.tab.on { display:block; }
-.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:.8em; }
-.card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:.8em 1em; }
-.card h3 { margin:.1em 0 .6em; font-size:1em; }
-.kv { display:grid; grid-template-columns:auto 1fr; gap:.2em .8em; }
-.kv dt { color:var(--muted); } .kv dd { margin:0; word-break:break-all; }
-.pill { display:inline-block; padding:.05em .6em; border-radius:99px; font-size:.85em; border:1px solid var(--line); }
-.pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); } .pill.run { color:var(--warn); border-color:var(--warn); }
-button.act, .btn { background:#2b303b; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:.35em .8em; cursor:pointer; font:inherit; }
-button.act:hover, .btn:hover { border-color:var(--accent); }
-button.danger { border-color:#6e2b28; } button.danger:hover { background:#3a1d1c; border-color:var(--bad); }
-button:disabled { opacity:.5; cursor:not-allowed; }
-.action { border-top:1px solid var(--line); padding:.55em 0; } .action:first-of-type { border-top:none; }
-.action .row { display:flex; gap:.4em; align-items:center; flex-wrap:wrap; }
-.help { color:var(--muted); font-size:.88em; margin:.15em 0 0; }
-input, select { background:#14161b; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:.3em .5em; font:inherit; }
-input[type=checkbox] { width:auto; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:.9em; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:.9em 1.1em; margin-bottom:.9em; }
+.grid .card { margin-bottom:0; }
+.card h3 { margin:0 0 .6em; font-size:1em; display:flex; align-items:center; gap:.5em; }
+.card h3 .sp { flex:1; }
+.kv { display:grid; grid-template-columns:auto 1fr; gap:.25em .9em; margin:0; }
+.kv dt { color:var(--muted); } .kv dd { margin:0; word-break:break-word; }
+.pill { display:inline-block; padding:.05em .6em; border-radius:99px; font-size:.82em; border:1px solid var(--line); white-space:nowrap; }
+.pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); } .pill.run, .pill.warn { color:var(--warn); border-color:var(--warn); } .pill.info { color:var(--info); border-color:var(--info); }
+button.act, .btn { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:.4em .85em; cursor:pointer; font:inherit; white-space:nowrap; }
+button.act:hover { border-color:var(--accent); }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; } button.primary:hover { filter:brightness(1.1); }
+button.danger { border-color:color-mix(in srgb, var(--bad) 55%, var(--line)); color:var(--bad); } button.danger:hover { background:color-mix(in srgb, var(--bad) 14%, transparent); border-color:var(--bad); }
+button.small { padding:.15em .55em; font-size:.88em; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+button:focus-visible, input:focus-visible, select:focus-visible, nav button:focus-visible { outline:2px solid var(--info); outline-offset:1px; }
+.row { display:flex; gap:.5em; align-items:center; flex-wrap:wrap; }
+.stack > * + * { margin-top:.6em; }
+.help { color:var(--muted); font-size:.88em; margin:.2em 0 0; }
+input, select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:.35em .55em; font:inherit; min-width:0; }
+input[type=checkbox], input[type=radio] { width:auto; accent-color:var(--accent); }
+input.changed, select.changed { border-color:var(--warn); }
+label.check { display:inline-flex; align-items:center; gap:.35em; color:var(--muted); cursor:pointer; }
+.tablewrap { overflow-x:auto; }
 table { width:100%; border-collapse:collapse; }
-th, td { text-align:left; padding:.4em .5em; border-bottom:1px solid var(--line); vertical-align:top; }
-th { color:var(--muted); font-weight:500; }
+th, td { text-align:left; padding:.45em .5em; border-bottom:1px solid var(--line); vertical-align:middle; }
+th { color:var(--muted); font-weight:500; font-size:.9em; }
 td code { font-size:.85em; color:var(--muted); }
-pre { background:#0e1014; border:1px solid var(--line); border-radius:6px; padding:.7em; max-height:60vh; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:.85em; }
-progress { width:100%; height:1.1em; }
-#banner { display:none; padding:.5em 1.2em; background:#3a1d1c; color:#ffb4ab; }
+td.acts { white-space:nowrap; text-align:right; } td.acts button { margin-left:.25em; }
+tr.sel td { background:var(--panel2); }
+tbody tr.click { cursor:pointer; } tbody tr.click:hover td { background:var(--panel2); }
+pre { background:var(--code); border:1px solid var(--line); border-radius:7px; padding:.7em; max-height:62vh; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:.84em; margin:0; }
+progress { width:100%; height:1.1em; accent-color:var(--accent); }
+#banner { display:none; padding:.5em 1.2em; background:color-mix(in srgb, var(--bad) 18%, var(--bg)); color:var(--bad); }
 #banner.on { display:block; }
-.muted { color:var(--muted); }
-.err { color:var(--bad); }
-tr.sel td { background:#272b35; }
-.settings { display:grid; grid-template-columns:max-content 1fr; gap:.4em .8em; align-items:center; max-width:640px; }
+.muted { color:var(--muted); } .err { color:var(--bad); } .okc { color:var(--ok); } .warnc { color:var(--warn); }
+.alerts { list-style:none; padding:0; margin:0; }
+.alerts li { display:flex; gap:.6em; align-items:center; padding:.45em .1em; border-top:1px solid var(--line); flex-wrap:wrap; }
+.alerts li:first-child { border-top:0; }
+.alerts .dot { width:.6em; height:.6em; border-radius:50%; flex:none; }
+.dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); } .dot.info { background:var(--info); }
+.alerts .txt { flex:1; min-width:12em; }
+.fields { display:grid; grid-template-columns:minmax(10em,max-content) 1fr; gap:.55em 1em; align-items:start; }
+.fields > label { padding-top:.4em; color:var(--muted); }
+.fields .val input, .fields .val select { width:100%; max-width:28em; }
+fieldset { border:1px solid var(--line); border-radius:8px; padding:.6em .9em .8em; margin:0 0 .9em; }
+legend { color:var(--muted); padding:0 .4em; }
+.choices { display:grid; gap:.5em; }
+.choice { display:flex; gap:.6em; align-items:flex-start; border:1px solid var(--line); border-radius:8px; padding:.6em .8em; cursor:pointer; }
+.choice:has(input:checked) { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, transparent); }
+.choice strong { display:block; }
+.cmd { display:block; background:var(--code); border:1px solid var(--line); border-radius:6px; padding:.45em .6em; font-size:.85em; word-break:break-all; }
+.badge { font-size:.75em; padding:.05em .45em; border-radius:4px; background:var(--accent); color:#fff; margin-left:.4em; vertical-align:middle; }
+.yes { color:var(--ok); } .no { color:var(--muted); }
+/* Dialog */
+#modal { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; z-index:20; padding:1em; }
+#modal.on { display:flex; }
+#modal .box { background:var(--panel); border:1px solid var(--line); border-radius:12px; width:min(560px,100%); max-height:90vh; overflow:auto; padding:1.1em 1.2em; box-shadow:0 10px 40px rgba(0,0,0,.4); }
+#modal h2 { margin:0 0 .5em; font-size:1.1em; }
+#modal .warnbox { border-left:3px solid var(--warn); padding:.3em .7em; margin:.6em 0; color:var(--warn); }
+#modal.danger .warnbox { border-color:var(--bad); color:var(--bad); }
+#modal .foot { display:flex; justify-content:flex-end; gap:.5em; margin-top:1em; }
+/* Toasts */
+#toasts { position:fixed; right:1em; bottom:1em; display:flex; flex-direction:column; gap:.5em; z-index:30; max-width:min(420px, calc(100vw - 2em)); }
+.toast { background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--info); border-radius:8px; padding:.6em .8em; box-shadow:0 6px 24px rgba(0,0,0,.3); }
+.toast.bad { border-left-color:var(--bad); } .toast.ok { border-left-color:var(--ok); }
+.steps { list-style:none; padding:0; margin:0; }
+.steps > li { border-top:1px solid var(--line); padding:.5em .1em; }
+.steps > li:first-child { border-top:0; }
+.steps .head { display:flex; gap:.6em; align-items:center; flex-wrap:wrap; }
+.steps .hint { margin:.3em 0 0 1.2em; color:var(--warn); }
+.steps pre { margin:.4em 0 0 1.2em; max-height:14em; }
+#ts-shot { max-width:100%; border:1px solid var(--line); border-radius:8px; margin-top:.6em; }
+#term-box { height:60vh; min-height:18em; background:#000; border-radius:8px; padding:.3em; border:1px solid var(--line); }
+#term-box:empty::before { content:"Open a terminal above."; color:#888; display:block; padding:1em; }
+textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:.45em .55em; font:.85em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+@media (max-width:640px) { .fields { grid-template-columns:1fr; } .fields > label { padding-top:0; } td.acts { text-align:left; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>VTTctl admin</h1>
+  <h1>VTT<span>ctl</span> admin</h1>
   <span id="hdr-status" class="pill">…</span>
   <span id="hdr-world" class="muted"></span>
+  <span id="hdr-job" class="pill run" title="Show the running job"><span class="spin"></span><span id="hdr-job-title"></span></span>
   <span class="sp"></span>
-  <a class="muted" href="/" target="_blank" rel="noopener">FoundryVTT</a>
-  <a class="muted" href="/backups/" target="_blank" rel="noopener">/backups</a>
+  <a id="hdr-url" href="/" target="_blank" rel="noopener">FoundryVTT ↗</a>
+  <a href="/backups/" target="_blank" rel="noopener">/backups ↗</a>
   <span id="hdr-version" class="muted"></span>
 </header>
-<div id="banner">Connection to the vttctl agent lost; retrying… (expected while nginx restarts)</div>
-<nav id="tabs">
+<div id="banner" role="alert">Connection to the vttctl agent lost; retrying… (expected while nginx restarts)</div>
+<nav id="tabs" aria-label="Sections">
   <button data-tab="dash" class="on">Dashboard</button>
-  <button data-tab="actions">Actions</button>
+  <button data-tab="server">Server</button>
+  <button data-tab="releases">Releases</button>
   <button data-tab="backups">Backups</button>
+  <button data-tab="dev">Dev</button>
+  <button data-tab="https">HTTPS</button>
   <button data-tab="settings">Settings</button>
+  <button data-tab="troubleshoot">Troubleshoot</button>
+  <button data-tab="terminal">Terminal</button>
   <button data-tab="jobs">Jobs <span id="jobs-running"></span></button>
+  <button data-tab="actions">All commands</button>
 </nav>
 <main>
+
 <section class="tab on" id="tab-dash">
+  <div class="card"><h3>Health</h3><ul class="alerts" id="dash-alerts"><li class="muted">Loading…</li></ul></div>
   <div class="grid">
     <div class="card"><h3>FoundryVTT</h3><dl class="kv" id="dash-foundry"></dl></div>
     <div class="card"><h3>Versions</h3><dl class="kv" id="dash-versions"></dl></div>
     <div class="card"><h3>Containers</h3><dl class="kv" id="dash-containers"></dl></div>
     <div class="card"><h3>Storage</h3><dl class="kv" id="dash-storage"></dl></div>
   </div>
-  <div class="card" style="margin-top:.8em"><h3>Quick actions</h3><div class="row" id="dash-quick"></div></div>
+  <div class="card" style="margin-top:.9em"><h3>Quick actions</h3><div class="row" id="dash-quick"></div></div>
 </section>
 
-<section class="tab" id="tab-actions"><div class="grid" id="action-groups"></div></section>
+<section class="tab" id="tab-server">
+  <div class="grid">
+    <div class="card"><h3>Run FoundryVTT</h3><div class="stack" id="srv-run"></div></div>
+    <div class="card"><h3>Inspect</h3><div class="stack" id="srv-inspect"></div>
+      <div class="row" style="margin-top:.6em"><label class="check">Log lines <input type="number" id="srv-tail" value="300" min="1" max="100000" style="width:6em"></label>
+        <button class="act" id="srv-logs">Container logs</button></div></div>
+    <div class="card"><h3>Containers <span class="sp"></span></h3><div class="stack" id="srv-danger"></div></div>
+  </div>
+  <div class="grid" style="margin-top:.9em">
+    <div class="card"><h3>vttctl and /admin <span class="sp"></span><span id="sys-update" class="pill"></span></h3>
+      <dl class="kv" id="sys-versions"></dl>
+      <div class="row" style="margin-top:.6em"><input id="sys-tag" placeholder="release (empty: latest)" size="16" autocomplete="off"><label class="check"><input type="checkbox" id="sys-force"> reinstall / older</label></div>
+      <div class="row" style="margin-top:.6em" id="sys-update-acts"></div>
+      <p class="help">The binary is checked against the release's SHA-256 checksums (and its Sigstore signature when cosign is installed), then nginx, the login service and this page are recreated. FoundryVTT keeps running.</p></div>
+    <div class="card"><h3>Linux server</h3>
+      <div class="row" id="sys-acts"></div>
+      <div class="row" style="margin-top:.6em"><label class="check"><input type="checkbox" id="sys-autoupdate"> also upgrade vttctl every week</label></div>
+      <div class="row" style="margin-top:.4em" id="sys-service"></div>
+      <p class="help">As a service (systemd or OpenRC), FoundryVTT, nginx and /admin start when the server boots and stop cleanly at shutdown; the Cloudflare address list is refreshed daily.</p>
+      <div class="row" style="margin-top:.6em" id="sys-reboot"></div></div>
+  </div>
+</section>
+
+<section class="tab" id="tab-dev">
+  <div class="card"><h3>Development instance <span class="sp"></span><span id="dev-state" class="pill"></span></h3>
+    <p class="help">A second FoundryVTT with its own user data (<code>foundryvtt_dev_UserData</code>) to try modules, systems or a new FoundryVTT version without touching the players' server. Typical flow: <strong>import</strong> production → change and test in dev → <strong>promote</strong> to production (a backup is taken first).</p>
+    <dl class="kv" id="dev-info"></dl>
+    <div class="row" style="margin-top:.6em" id="dev-acts"></div></div>
+  <div class="grid">
+    <div class="card"><h3>Dev FoundryVTT version</h3>
+      <p class="help">Try an upgrade in dev first: build the version in Releases, choose it here, import production and open the worlds in dev.</p>
+      <div class="row"><input id="dev-ver" list="versions-list" placeholder="empty: DEFAULT_VER" size="12" autocomplete="off"><button class="act" id="dev-ver-go">Set</button></div></div>
+    <div class="card"><h3>Import production into dev</h3>
+      <div class="stack">
+        <input id="dev-imp-worlds" placeholder="world IDs (empty: all user data)" autocomplete="off">
+        <label class="check"><input type="checkbox" id="dev-imp-packages"> with worlds: also copy systems and modules</label>
+        <label class="check"><input type="checkbox" id="dev-imp-pause"> pause production during the copy</label>
+        <div><button class="act danger" id="dev-imp-go">Import</button></div></div></div>
+    <div class="card"><h3>Promote dev to production</h3>
+      <div class="stack">
+        <input id="dev-pro-worlds" placeholder="world IDs (empty: all user data)" autocomplete="off">
+        <label class="check"><input type="checkbox" id="dev-pro-packages"> with worlds: also copy systems and modules</label>
+        <label class="check"><input type="checkbox" id="dev-pro-keep"> keep production's FoundryVTT version</label>
+        <label class="check"><input type="checkbox" id="dev-pro-nobackup"> do not back up production first</label>
+        <label class="check"><input type="checkbox" id="dev-pro-force"> force (skip the version check)</label>
+        <div><button class="act danger" id="dev-pro-go">Promote</button></div></div></div>
+  </div>
+</section>
+
+<section class="tab" id="tab-releases">
+  <div class="card">
+    <h3>Download a FoundryVTT release</h3>
+    <p class="help">On foundryvtt.com → Purchased Licenses, choose the <strong>Linux/NodeJS</strong> build and copy the download link. It is personal, valid for a few minutes, and never shown in logs.</p>
+    <div class="row"><input id="rel-url" type="password" placeholder="https://… timed URL" autocomplete="off" style="flex:1;min-width:16em"><button class="act primary" id="rel-download">Download</button></div>
+  </div>
+  <div class="card">
+    <h3>Versions <span class="sp"></span><span class="muted" id="rel-default"></span></h3>
+    <p class="help">Download → extract → build an image → make it the default (or <em>Upgrade</em>, which does it all and restarts). Upgrading across majors migrates worlds the first time they open: take a backup first.</p>
+    <div class="tablewrap"><table><thead><tr><th>Version</th><th>Zip</th><th>Extracted</th><th>Image</th><th></th></tr></thead><tbody id="rel-rows"></tbody></table></div>
+    <div class="row" style="margin-top:.7em"><button class="act danger" id="rel-cleanup-all">Delete all versions</button></div>
+  </div>
+</section>
 
 <section class="tab" id="tab-backups">
   <div class="card">
+    <h3>Backups <span class="sp"></span><label class="check"><input type="checkbox" id="bk-stop"> stop FoundryVTT during the backup</label><button class="act primary" id="bk-create">Create backup</button></h3>
+    <div class="tablewrap"><table><thead><tr><th>File</th><th>FoundryVTT</th><th>Worlds</th><th>Date</th><th>Size</th><th>MD5</th><th></th></tr></thead><tbody id="bk-rows"></tbody></table></div>
+  </div>
+  <div class="card" id="rs-panel" hidden>
+    <h3>Restore <span id="rs-file" class="mono"></span></h3>
+    <p id="rs-info" class="muted"></p>
+    <ul id="rs-worlds"></ul>
+    <div class="stack">
+      <label class="check">FoundryVTT version <select id="rs-to"></select></label>
+      <label class="check"><input type="checkbox" id="rs-backup-first" checked> back up the current data first (recommended)</label>
+      <label class="check"><input type="checkbox" id="rs-merge"> merge over the current files instead of replacing them</label>
+      <label class="check"><input type="checkbox" id="rs-force"> force: skip the version compatibility check</label>
+    </div>
+    <p class="help">The current user data is replaced; if the restore fails it is put back. Worlds migrate to a newer version the first time they are launched.</p>
+    <p id="rs-blocked" class="warnc"></p>
+    <div class="row"><button class="act danger" id="rs-go">Restore</button> <button class="act" id="rs-cancel">Cancel</button></div>
+  </div>
+  <div class="card">
     <h3>Upload a backup</h3>
-    <p class="help">A vttctl backup or any FoundryVTT user-data archive (.tar, .tar.gz, .tgz, .tar.bz2). Files of tens of GiB are sent in pieces; if the upload stops, choose the same file again and press Upload to resume. Uploaded files appear on /backups.</p>
-    <div class="row" style="display:flex;gap:.4em;flex-wrap:wrap;align-items:center">
+    <p class="help">A vttctl backup or any FoundryVTT user-data archive (.tar, .tar.gz, .tgz, .tar.bz2). Files of tens of GiB are sent in pieces; if the upload stops, choose the same file again and press Upload to resume. Uploaded files appear above and on /backups.</p>
+    <div class="row">
       <input type="file" id="up-file" accept=".tar,.gz,.tgz,.bz2">
-      <button class="act" id="up-start">Upload</button>
+      <button class="act primary" id="up-start">Upload</button>
       <button class="act" id="up-pause" disabled>Pause</button>
       <button class="act danger" id="up-discard" disabled>Discard partial upload</button>
     </div>
     <progress id="up-progress" max="1" value="0"></progress>
     <p id="up-status" class="muted"></p>
   </div>
-  <div class="card" style="margin-top:.8em">
-    <h3>Backups</h3>
-    <div class="row" style="margin-bottom:.5em"><button class="act" id="bk-create">Create backup</button>
-      <label class="muted"><input type="checkbox" id="bk-stop"> stop FoundryVTT during the backup</label></div>
-    <table><thead><tr><th>File</th><th>FoundryVTT</th><th>Worlds</th><th>Date</th><th>Size</th><th>MD5</th><th></th></tr></thead><tbody id="bk-rows"></tbody></table>
+  <div class="card">
+    <h3>/backups page login</h3>
+    <p class="help">User <code>admin</code>. Choose a password, or let vttctl generate one that is shown here once.</p>
+    <form class="row" id="bkpw-form" autocomplete="off">
+      <input type="password" id="bkpw-1" placeholder="New password" autocomplete="new-password">
+      <input type="password" id="bkpw-2" placeholder="Repeat" autocomplete="new-password">
+      <button class="act" type="submit">Set password</button>
+      <button class="act" type="button" id="bkpw-gen">Generate a random one</button>
+    </form>
+    <p class="help" id="bkpw-msg"></p>
   </div>
-  <div class="card" id="rs-panel" style="margin-top:.8em" hidden>
-    <h3>Restore <span id="rs-file"></span></h3>
-    <p id="rs-info" class="muted"></p>
-    <ul id="rs-worlds"></ul>
-    <div class="row">
-      <label>FoundryVTT version <select id="rs-to"></select></label>
-      <label><input type="checkbox" id="rs-backup-first" checked> back up the current data first</label>
-    </div>
-    <p class="muted">The current user data is replaced; if the restore fails it is put back. Worlds migrate to a newer version the first time they are launched.</p>
-    <p id="rs-blocked" class="muted"></p>
-    <div class="row"><button class="act danger" id="rs-go">Restore</button> <button class="act" id="rs-cancel">Cancel</button></div>
+</section>
+
+<section class="tab" id="tab-https">
+  <div class="card"><h3>Current setup</h3><dl class="kv" id="tr-current"></dl></div>
+  <div class="card"><h3>Traefik on this server</h3><div id="tr-instances" class="muted">Loading…</div></div>
+  <div class="card">
+    <h3>Change how players connect</h3>
+    <form id="tr-form" class="stack" autocomplete="off">
+      <div class="choices">
+        <label class="choice"><input type="radio" name="tr-mode" value="external"><span><strong>Use the Traefik on this server</strong><span class="help">nginx joins its network and gets Docker labels. Your Traefik is not changed; it must read Docker labels.</span></span></label>
+        <label class="choice"><input type="radio" name="tr-mode" value="managed"><span><strong>Run Traefik for vttctl on ports 80 and 443</strong><span class="help">Free Let's Encrypt certificate, HTTP redirected to HTTPS. Needs a DNS name that points to this server and ports 80/443 open to the internet.</span></span></label>
+        <label class="choice"><input type="radio" name="tr-mode" value="cloudflare"><span><strong>Cloudflare serves HTTPS</strong><span class="help">Players use https://&lt;name&gt; through Cloudflare's proxy; this server publishes plain HTTP and accepts only Cloudflare's addresses (CLOUDFLARE_ONLY).</span></span></label>
+        <label class="choice"><input type="radio" name="tr-mode" value="off"><span><strong>Disable HTTPS</strong><span class="help">No Traefik: players use nginx's port directly over HTTP, or another proxy in front of this server serves HTTPS.</span></span></label>
+      </div>
+      <fieldset><legend>Public name</legend>
+        <div class="fields">
+          <label for="tr-hostname">Host name</label><div class="val"><input id="tr-hostname" placeholder="vtt"></div>
+          <label for="tr-domain">Domain</label><div class="val"><input id="tr-domain" placeholder="example.com"><p class="help" id="tr-fqdn"></p></div>
+        </div>
+      </fieldset>
+      <fieldset id="tr-external"><legend>Existing Traefik</legend>
+        <div class="fields">
+          <label for="tr-instance">Traefik</label><div class="val"><select id="tr-instance"></select></div>
+          <label for="tr-network">Network</label><div class="val"><select id="tr-network"></select></div>
+          <label for="tr-entrypoint">Entry point</label><div class="val"><select id="tr-entrypoint"></select></div>
+          <label for="tr-resolver">Certificate resolver</label><div class="val"><select id="tr-resolver"></select></div>
+          <label for="tr-https">HTTPS</label><div class="val"><label class="check"><input type="checkbox" id="tr-https"> this entry point serves HTTPS</label></div>
+        </div>
+      </fieldset>
+      <fieldset id="tr-managed"><legend>Let's Encrypt</legend>
+        <div class="fields">
+          <label for="tr-email">Contact email</label><div class="val"><input id="tr-email" type="email" placeholder="optional"></div>
+          <label for="tr-cf">Cloudflare</label><div class="val"><label class="check"><input type="checkbox" id="tr-cf"> only accept connections from Cloudflare</label></div>
+        </div>
+        <ul class="help"><li>Create a DNS A (and AAAA) record for the public name pointing to this server.</li><li>Open ports 80 and 443 in the server's firewall.</li><li>This page then moves to <code id="tr-newurl">https://…/admin/</code>.</li></ul>
+      </fieldset>
+      <fieldset id="tr-plain"><legend>HTTP port</legend>
+        <div class="fields">
+          <label for="tr-port">nginx port</label><div class="val"><input id="tr-port" type="number" min="1" max="65535"><p class="help" id="tr-port-help"></p></div>
+          <label for="tr-offhttps" id="tr-offhttps-l">Proxy in front</label><div class="val" id="tr-offhttps-v"><label class="check"><input type="checkbox" id="tr-offhttps"> another proxy in front of this server serves HTTPS</label></div>
+        </div>
+        <ul class="help" id="tr-cf-steps"><li>In Cloudflare, add a proxied (orange cloud) DNS record for the public name.</li><li>Set SSL/TLS to <strong>Flexible</strong> (Cloudflare talks HTTP to this server), and use a port Cloudflare proxies: 80, 8080, 8880, 2052, 2082, 2086 or 2095.</li><li>Keep the address list current in Settings → Cloudflare.</li></ul>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="tr-norestart"> save now, restart FoundryVTT later</label>
+      <div class="row"><button class="act primary" type="submit">Apply</button><span class="help" id="tr-msg"></span></div>
+    </form>
   </div>
 </section>
 
 <section class="tab" id="tab-settings">
   <div class="card">
-    <h3>.env settings</h3>
-    <p class="help">Saved with <code>vttctl config set</code>. Restart to apply.</p>
-    <form id="settings-form" class="settings"></form>
-    <p class="row" style="margin-top:.8em"><button class="act" id="settings-save">Save</button> <button class="act" id="settings-restart">Restart now</button> <span id="settings-msg" class="muted"></span></p>
+    <h3>.env settings <span class="sp"></span><span id="settings-msg" class="muted"></span></h3>
+    <p class="help">Saved with <code>vttctl config set</code>; changed fields are highlighted. Most changes need a restart.</p>
+    <form id="settings-form" autocomplete="off"></form>
+    <div class="row" style="margin-top:.6em"><button class="act" id="settings-save">Save</button> <button class="act primary" id="settings-save-restart">Save and restart</button> <button class="act" id="settings-reset">Undo changes</button></div>
   </div>
+  <div class="card">
+    <h3>Cloudflare addresses <span class="sp"></span><span id="cf-state" class="pill"></span></h3>
+    <p class="help">With <code>CLOUDFLARE_ONLY=true</code> nginx (or vttctl's Traefik) answers only Cloudflare's proxies, so nobody can skip Cloudflare by connecting to the server's address. The real player address comes from <code>CF-Connecting-IP</code>, and the login lockout uses it.</p>
+    <dl class="kv" id="cf-info"></dl>
+    <textarea id="cf-list" spellcheck="false" aria-label="Allowed address ranges, one per line"></textarea>
+    <div class="row" style="margin-top:.6em"><button class="act" id="cf-save">Save this list</button><span id="cf-acts" class="row"></span><span class="help" id="cf-msg"></span></div>
+  </div>
+  <div class="card">
+    <h3>/admin login</h3>
+    <p class="help">User <code>admin</code>. Your browser asks for the new password once it is saved. Forgot it? Run <code>vttctl admin password --reset</code> on the server.</p>
+    <form class="row" id="adpw-form" autocomplete="off">
+      <input type="password" id="adpw-1" placeholder="New password" autocomplete="new-password">
+      <input type="password" id="adpw-2" placeholder="Repeat" autocomplete="new-password">
+      <button class="act" type="submit">Change password</button>
+    </form>
+    <p class="help" id="adpw-msg"></p>
+  </div>
+</section>
+
+<section class="tab" id="tab-troubleshoot">
+  <div class="card">
+    <h3>Can players reach FoundryVTT? <span class="sp"></span><span id="ts-state" class="pill"></span></h3>
+    <p class="help">The server connects to its own public address (<span id="ts-url" class="mono"></span>) like a player and checks each layer in order: containers, FoundryVTT, nginx, Traefik, DNS, TCP, HTTPS and HTTP. Each failure says what was found and where to look. The screenshot is taken with a headless Chromium through the public address.</p>
+    <div class="row"><button class="act primary" id="ts-run">Run the checks</button><label class="check"><input type="checkbox" id="ts-shot-on" checked> screenshot</label><button class="act" id="ts-browser">Test from this browser</button><span id="ts-browser-msg" class="help"></span></div>
+  </div>
+  <div class="card"><h3>Report <span class="sp"></span><span id="ts-when" class="muted"></span></h3><p id="ts-summary"></p><ul class="steps" id="ts-steps"><li class="muted">No report yet.</li></ul></div>
+  <div class="card" id="ts-shot-card" hidden><h3>What a player sees</h3><img id="ts-shot" alt="Screenshot of the public address"></div>
+</section>
+
+<section class="tab" id="tab-terminal">
+  <div class="card">
+    <h3>Terminal <span class="sp"></span><span class="muted" id="term-title"></span></h3>
+    <p class="help">Interactive commands in a real terminal on the server. Only these fixed commands are available; sessions close after 15 minutes without input (4 hours at most) and at most 2 run at a time.</p>
+    <div class="row" id="term-acts"></div>
+    <div class="row" style="margin-top:.6em" id="term-sessions"></div>
+  </div>
+  <div id="term-box"></div>
 </section>
 
 <section class="tab" id="tab-jobs">
   <div class="card">
     <h3>Jobs</h3>
-    <table><thead><tr><th>Started</th><th>Job</th><th>State</th></tr></thead><tbody id="job-rows"></tbody></table>
+    <div class="tablewrap"><table><thead><tr><th>Started</th><th>Job</th><th>State</th><th>Status</th></tr></thead><tbody id="job-rows"></tbody></table></div>
   </div>
-  <div class="card" style="margin-top:.8em">
-    <h3 id="log-title">Job log</h3>
-    <pre id="log">Select a job.</pre>
+  <div class="card">
+    <h3><span id="log-title">Job log</span><span class="sp"></span><label class="check"><input type="checkbox" id="log-follow" checked> follow</label><button class="act small" id="log-copy">Copy</button></h3>
+    <p id="secret-box" hidden><button id="secret-show" class="act primary">Show the new password (once)</button> <code id="secret-value"></code></p>
+    <pre id="log" tabindex="0">Select a job.</pre>
   </div>
 </section>
+
+<section class="tab" id="tab-actions">
+  <p class="help">Every vttctl command available from the web, with its options. Each one runs <code>vttctl -y …</code> on the server in a job; the dialog shows the exact command first.</p>
+  <div class="grid" id="action-groups"></div>
+</section>
 </main>
+
+<div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="box">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body"></div>
+    <div class="foot"><button class="act" id="modal-cancel">Cancel</button><button class="act primary" id="modal-ok">Run</button></div>
+  </div>
+</div>
+<div id="toasts" aria-live="polite"></div>
+
 <script>
 (function () {
   "use strict";
   var API = "api";
-  var state = { actions: [], overview: null, jobs: [], selected: null, maxChunk: 67108864, uploading: null };
+  var state = { actions: [], overview: null, jobs: [], selected: null, maxChunk: 67108864, uploading: null, waiters: {} };
   function $(id) { return document.getElementById(id); }
   function el(tag, props, kids) {
     var e = document.createElement(tag);
     Object.keys(props || {}).forEach(function (k) {
-      if (k === "text") { e.textContent = props[k]; }
-      else if (k === "class") { e.className = props[k]; }
-      else if (k.slice(0, 2) === "on") { e.addEventListener(k.slice(2), props[k]); }
-      else { e.setAttribute(k, props[k]); }
+      var v = props[k];
+      if (v === undefined || v === null || v === false) { return; }
+      if (k === "text") { e.textContent = v; }
+      else if (k === "class") { e.className = v; }
+      else if (k.slice(0, 2) === "on") { e.addEventListener(k.slice(2), v); }
+      else { e.setAttribute(k, v === true ? "" : v); }
     });
-    (kids || []).forEach(function (c) { if (c) { e.appendChild(typeof c === "string" ? document.createTextNode(c) : c); } });
+    (kids || []).forEach(function (c) { if (c !== null && c !== undefined && c !== false) { e.appendChild(typeof c === "string" ? document.createTextNode(c) : c); } });
     return e;
   }
   function human(n) {
@@ -160,6 +404,11 @@ tr.sel td { background:#272b35; }
     var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
     return (h ? h + "h " : "") + (h || m ? m + "m " : "") + (s % 60) + "s";
   }
+  function cmpVersion(a, b) {
+    var x = String(a).split("."), y = String(b).split(".");
+    for (var i = 0; i < Math.max(x.length, y.length); i++) { var d = (+x[i] || 0) - (+y[i] || 0); if (d) { return d; } }
+    return 0;
+  }
   function api(method, path, body) {
     var opts = { method: method, credentials: "same-origin", headers: { "X-Requested-With": "vttctl" } };
     if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
@@ -170,60 +419,120 @@ tr.sel td { background:#272b35; }
   }
   function kv(dl, pairs) {
     dl.textContent = "";
-    pairs.forEach(function (p) { dl.appendChild(el("dt", { text: p[0] })); dl.appendChild(el("dd", { text: p[1] === undefined || p[1] === null || p[1] === "" ? "—" : String(p[1]) })); });
+    pairs.forEach(function (p) {
+      dl.appendChild(el("dt", { text: p[0] }));
+      var v = p[1];
+      dl.appendChild(v instanceof Node ? el("dd", {}, [v]) : el("dd", { text: v === undefined || v === null || v === "" ? "—" : String(v) }));
+    });
+  }
+  function toast(msg, kind) {
+    var t = el("div", { class: "toast " + (kind || ""), role: kind === "bad" ? "alert" : "status", text: msg });
+    $("toasts").appendChild(t);
+    setTimeout(function () { t.remove(); }, kind === "bad" ? 9000 : 5000);
   }
 
-  // Tabs.
+  // Tabs, kept in the URL hash.
   document.querySelectorAll("#tabs button").forEach(function (b) {
     b.addEventListener("click", function () { showTab(b.getAttribute("data-tab")); });
   });
   function showTab(name) {
+    if (!$("tab-" + name)) { name = "dash"; }
     document.querySelectorAll("#tabs button").forEach(function (b) { b.className = b.getAttribute("data-tab") === name ? "on" : ""; });
     document.querySelectorAll("section.tab").forEach(function (s) { s.className = "tab" + (s.id === "tab-" + name ? " on" : ""); });
+    if (location.hash !== "#" + name) { history.replaceState(null, "", "#" + name); }
   }
+  window.addEventListener("hashchange", function () { showTab(location.hash.slice(1)); });
+
+  // Dialog. Resolves true when the user presses the OK button.
+  var modal = { resolve: null };
+  function openModal(opts) {
+    var body = $("modal-body"); body.textContent = "";
+    $("modal-title").textContent = opts.title;
+    $("modal").className = "on" + (opts.danger ? " danger" : "");
+    (opts.body || []).forEach(function (n) { body.appendChild(n); });
+    var ok = $("modal-ok"), input = null;
+    ok.textContent = opts.ok || "Run";
+    ok.className = "act " + (opts.danger ? "danger" : "primary");
+    ok.disabled = false;
+    if (opts.confirm) {
+      input = el("input", { id: "modal-confirm", autocomplete: "off", spellcheck: "false", "aria-label": "Confirmation" });
+      body.appendChild(el("p", {}, ["Type ", el("code", { text: opts.confirm }), " to confirm:"]));
+      body.appendChild(input);
+      ok.disabled = true;
+      input.addEventListener("input", function () { ok.disabled = input.value.trim() !== opts.confirm; });
+      input.addEventListener("keydown", function (e) { if (e.key === "Enter" && !ok.disabled) { ok.click(); } });
+    }
+    setTimeout(function () { (input || ok).focus(); }, 0);
+    return new Promise(function (resolve) { modal.resolve = resolve; });
+  }
+  function closeModal(result) {
+    $("modal").className = "";
+    var r = modal.resolve; modal.resolve = null;
+    if (r) { r(result); }
+  }
+  $("modal-ok").addEventListener("click", function () { closeModal(true); });
+  $("modal-cancel").addEventListener("click", function () { closeModal(false); });
+  $("modal").addEventListener("click", function (e) { if (e.target === $("modal")) { closeModal(false); } });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && modal.resolve) { closeModal(false); } });
 
   // Jobs.
   function findAction(id) { for (var i = 0; i < state.actions.length; i++) { if (state.actions[i].id === id) { return state.actions[i]; } } return null; }
-  function confirmWord(a, params) {
-    if (!a.danger) { return ""; }
-    return params.file || params.version || a.id;
-  }
-  function run(id, params) {
+  // run validates with /preview, asks when the action warns or is
+  // dangerous (showing the exact command), then starts the job.
+  // opts.stay keeps the current tab.
+  function run(id, params, opts) {
+    opts = opts || {};
     var a = findAction(id);
-    if (!a) { alert("Unknown action " + id); return Promise.resolve(null); }
+    if (!a) { toast("Unknown action " + id, "bad"); return Promise.resolve(null); }
     params = params || {};
-    if (a.warning && !a.danger && !window.confirm(a.title + ": " + a.warning + "\n\nContinue?")) { return Promise.resolve(null); }
-    var confirm = "", word = confirmWord(a, params);
-    if (word) {
-      var typed = window.prompt(a.title + (a.warning ? "\n\n" + a.warning : "") + "\n\nType " + word + " to confirm:");
-      if (typed === null) { return Promise.resolve(null); }
-      confirm = typed.trim();
-    }
-    return api("POST", "/jobs", { action: id, params: params, confirm: confirm }).then(function (j) {
-      if (j.httpStatus !== 202) { alert(a.title + " not started: " + j.error); return null; }
-      state.selected = j.job.id;
-      showTab("jobs"); refreshJobs();
-      return j.job;
+    return api("POST", "/preview", { action: id, params: params }).then(function (pv) {
+      if (pv.httpStatus !== 200) { toast(a.title + ": " + pv.error, "bad"); return null; }
+      var ask = pv.danger || pv.warning || opts.ask;
+      var go = ask ? openModal({
+        title: pv.title, danger: pv.danger, confirm: pv.confirm, ok: pv.danger ? a.title : "Run",
+        body: [a.help ? el("p", { class: "help", text: a.help }) : null, pv.warning ? el("div", { class: "warnbox", text: pv.warning }) : null,
+          el("p", { class: "help", text: "Runs on the server:" }), el("code", { class: "cmd", text: pv.command })].filter(Boolean)
+      }) : Promise.resolve(true);
+      return go.then(function (yes) {
+        if (!yes) { return null; }
+        var typed = ($("modal-confirm") && $("modal-confirm").value.trim()) || "";
+        return api("POST", "/jobs", { action: id, params: params, confirm: pv.confirm ? typed : "" }).then(function (j) {
+          if (j.httpStatus !== 202) { toast(a.title + " not started: " + j.error, "bad"); return null; }
+          toast("Started: " + j.job.title);
+          state.selected = j.job.id;
+          if (!opts.stay) { showTab("jobs"); }
+          refreshJobs();
+          return j.job;
+        });
+      });
     });
+  }
+  // waitJob resolves with the job when it is no longer running.
+  function waitJob(id) {
+    return new Promise(function (resolve) { state.waiters[id] = resolve; });
   }
   function refreshJobs() {
     return api("GET", "/jobs").then(function (j) {
       state.jobs = j.jobs || [];
       var body = $("job-rows"); body.textContent = "";
-      var running = 0;
+      var running = null;
       state.jobs.forEach(function (job) {
-        if (job.state === "running") { running++; }
+        if (job.state === "running" && !running) { running = job; }
+        if (job.state !== "running" && state.waiters[job.id]) { var w = state.waiters[job.id]; delete state.waiters[job.id]; w(job); }
         var cls = job.state === "done" ? "ok" : job.state === "failed" ? "bad" : "run";
-        var tr = el("tr", { class: job.id === state.selected ? "sel" : "", onclick: function () { state.selected = job.id; refreshJobs(); } }, [
+        body.appendChild(el("tr", { class: "click" + (job.id === state.selected ? " sel" : ""), onclick: function () { state.selected = job.id; refreshJobs(); } }, [
           el("td", { text: new Date(job.created).toLocaleString() }),
           el("td", { text: job.title }),
-          el("td", {}, [el("span", { class: "pill " + cls, text: job.state + (job.state === "failed" ? " (" + job.exitCode + ")" : "") })])
-        ]);
-        tr.style.cursor = "pointer";
-        body.appendChild(tr);
+          el("td", {}, [el("span", { class: "pill " + cls, text: job.state + (job.state === "failed" ? " (" + job.exitCode + ")" : "") })]),
+          el("td", { class: "muted", text: job.status || "" })
+        ]));
       });
-      if (!state.jobs.length) { body.appendChild(el("tr", {}, [el("td", { colspan: "3", class: "muted", text: "No jobs yet." })])); }
-      $("jobs-running").textContent = running ? "(" + running + " running)" : "";
+      if (!state.jobs.length) { body.appendChild(el("tr", {}, [el("td", { colspan: "4", class: "muted", text: "No jobs yet." })])); }
+      var n = state.jobs.filter(function (x) { return x.state === "running"; }).length;
+      $("jobs-running").textContent = n ? "(" + n + ")" : "";
+      $("hdr-job").className = running ? "pill run on" : "pill run";
+      $("hdr-job-title").textContent = running ? running.title + "…" : "";
+      $("hdr-job").onclick = running ? function () { state.selected = running.id; showTab("jobs"); refreshJobs(); } : null;
       if (state.selected) { return refreshLog(); }
     }).catch(function () {});
   }
@@ -231,16 +540,40 @@ tr.sel td { background:#272b35; }
     return api("GET", "/jobs/" + encodeURIComponent(state.selected)).then(function (j) {
       if (j.httpStatus !== 200) { return; }
       $("log-title").textContent = j.job.title + " — " + j.job.state;
-      var pre = $("log"), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
+      var pre = $("log");
       pre.textContent = j.log || "(no output yet)";
-      if (atBottom) { pre.scrollTop = pre.scrollHeight; }
+      if ($("log-follow").checked) { pre.scrollTop = pre.scrollHeight; }
+      var act = findAction(j.job.action), box = $("secret-box");
+      if (state.secretJob !== j.job.id) { $("secret-value").textContent = ""; state.secretJob = j.job.id; }
+      box.hidden = !(act && act.secret && j.job.state === "done");
     });
   }
+  // A generated password is never in the job log: fetch it once.
+  $("secret-show").addEventListener("click", function () {
+    api("POST", "/jobs/" + encodeURIComponent(state.selected) + "/secret").then(function (j) {
+      $("secret-value").textContent = j.httpStatus === 200 ? "user admin, password " + j.password + " (store it now)" : (j.error || "not available");
+    });
+  });
+  $("log-copy").addEventListener("click", function () {
+    var t = $("log").textContent;
+    if (navigator.clipboard) { navigator.clipboard.writeText(t).then(function () { toast("Log copied."); }, function () { toast("Copy failed.", "bad"); }); }
+  });
   function jobsRunning() { return state.jobs.some(function (j) { return j.state === "running"; }); }
+  function actButton(id, params, label, cls, opts) {
+    var a = findAction(id);
+    if (!a) { return null; }
+    return el("button", { class: "act " + (cls || (a.danger ? "danger" : "")), text: label || a.title, title: a.help || "", onclick: function () { run(id, typeof params === "function" ? params() : params, opts); } });
+  }
+  function actLine(id, params, label, cls) {
+    var a = findAction(id);
+    if (!a) { return null; }
+    return el("div", {}, [actButton(id, params, label, cls), a.help ? el("p", { class: "help", text: a.help }) : null]);
+  }
 
   // Dashboard.
   function refreshOverview() {
     return api("GET", "/overview").then(function (o) {
+      if (o.httpStatus !== 200) { return; }
       state.overview = o;
       var st = o.status || {};
       var running = st.running === "ok";
@@ -248,84 +581,195 @@ tr.sel td { background:#272b35; }
       $("hdr-status").className = "pill " + (running ? "ok" : "bad");
       $("hdr-world").textContent = st.active ? "world: " + st.world + " (" + st.system + " " + st.systemVersion + ")" : (running ? "no world active" : "");
       $("hdr-version").textContent = "vttctl " + (o.vttctl || "");
-      kv($("dash-foundry"), [["Status", running ? "running" : "not running (" + (st.http || "no answer") + ")"], ["Version", st.version], ["World", st.active ? st.world : "none"], ["System", st.system ? st.system + " " + st.systemVersion : ""], ["URL", o.publicURL]]);
+      if (o.publicURL) { $("hdr-url").href = o.publicURL; }
+      kv($("dash-foundry"), [["Status", running ? "running" : "not running (" + (st.http || "no answer") + ")"], ["Version", st.version], ["World", st.active ? st.world : "none"], ["System", st.system ? st.system + " " + st.systemVersion : ""],
+        ["URL", o.publicURL ? el("a", { href: o.publicURL, target: "_blank", rel: "noopener", text: o.publicURL }) : ""]]);
       var v = o.versions || {};
       kv($("dash-versions"), [["Default", o.defaultVersion], ["Images", (v.images || []).join(", ")], ["Extracted", (v.extracted || []).join(", ")], ["Downloaded", (v.downloaded || []).join(", ")]]);
       kv($("dash-containers"), (o.containers || []).map(function (c) { return [c.service, c.status]; }).concat((o.containers || []).length ? [] : [["—", "no containers"]]));
-      kv($("dash-storage"), [["Free", human(o.disk && o.disk.free)], ["Backups", (o.backups || []).length + " (" + human((o.backups || []).reduce(function (a, b) { return a + b.size; }, 0)) + ")"], ["Home", o.home]]);
+      kv($("dash-storage"), [["Free", human(o.disk && o.disk.free)], ["Backups", (o.backups || []).length + " (" + human((o.backups || []).reduce(function (a, b) { return a + b.size; }, 0)) + ")"],
+        ["Last backup", o.lastBackupDays === undefined ? "never" : o.lastBackupDays === 0 ? "today" : o.lastBackupDays + " days ago"], ["Home", o.home]]);
+      renderAlerts(o);
       renderBackups(o);
+      renderReleases(o);
       renderSettings(o);
+      renderTraefik(o);
+      renderSystem(o);
+      renderDev(o);
+      renderCloudflare(o);
+      $("ts-url").textContent = o.publicURL || "";
       fillLists(o);
     }).catch(function () {});
+  }
+  function renderAlerts(o) {
+    var ul = $("dash-alerts"); ul.textContent = "";
+    var st = o.status || {}, tr = o.traefik || {}, items = [];
+    function add(kind, text, btn) { items.push(el("li", {}, [el("span", { class: "dot " + kind }), el("span", { class: "txt", text: text }), btn || null])); }
+    function goto(tab, label) { return el("button", { class: "act small", text: label, onclick: function () { showTab(tab); } }); }
+    if (!o.defaultVersion) { add("bad", "No FoundryVTT version is set up yet: download and build one.", goto("releases", "Releases")); }
+    else if (st.running !== "ok") { add("bad", "FoundryVTT " + o.defaultVersion + " is not running.", actButton("start", {}, "Start", "small")); }
+    else { add("ok", "FoundryVTT " + (st.version || "") + " is running" + (st.active ? " world " + st.world : "") + "."); }
+    var biggest = (o.backups || []).reduce(function (m, b) { return Math.max(m, b.size || 0); }, 0);
+    if (o.lastBackupDays === undefined) { add("warn", "No backups yet.", actButton("backup", {}, "Back up now", "small")); }
+    else if (o.lastBackupDays > 7) { add("warn", "The last backup is " + o.lastBackupDays + " days old.", actButton("backup", {}, "Back up now", "small")); }
+    else { add("ok", "Last backup " + (o.lastBackupDays === 0 ? "today" : o.lastBackupDays + " days ago") + "."); }
+    if (o.disk && o.disk.free !== undefined && biggest && o.disk.free < biggest * 1.2) { add("warn", "Only " + human(o.disk.free) + " free: a new backup needs about " + human(biggest) + ".", goto("backups", "Backups")); }
+    if (tr.mode === "managed") {
+      if (!tr.running) { add("bad", "vttctl's Traefik is not running: HTTPS is down.", actButton("start", {}, "Start", "small")); }
+      else if (!/^valid/.test(tr.certificate || "")) { add("warn", "HTTPS certificate: " + tr.certificate, goto("https", "HTTPS")); }
+      else { add("ok", "HTTPS certificate " + tr.certificate + "."); }
+    } else if (!tr.https && tr.publicName) { add("info", "Players connect without HTTPS.", goto("https", "Set up HTTPS")); }
+    var cf = o.cloudflare || {};
+    if (cf.enabled) {
+      var age = cf.updated ? Math.floor((Date.now() - new Date(cf.updated)) / 86400000) : null;
+      if (cf.error) { add("bad", "Cloudflare address list: " + cf.error, goto("settings", "Settings")); }
+      else if (cf.source === "builtin" || age === null || age > 30) { add("warn", "Only Cloudflare may connect, but its address list is " + (age === null ? "the one built into vttctl" : age + " days old") + ".", actButton("cloudflare-update", {}, "Update it", "small")); }
+      else { add("ok", "Only Cloudflare may connect (" + (cf.ranges || []).length + " ranges, " + (age === 0 ? "updated today" : "updated " + age + " days ago") + ")."); }
+    }
+    var upd = o.update || {};
+    if (upd.available) { add("info", "vttctl " + upd.latest + " is available (this is " + upd.current + ").", goto("server", "Upgrade")); }
+    if (jobsRunning()) { add("info", "A job is running.", goto("jobs", "Jobs")); }
+    items.forEach(function (li) { ul.appendChild(li); });
   }
   function fillLists(o) {
     var dl = $("versions-list");
     if (!dl) { dl = el("datalist", { id: "versions-list" }); document.body.appendChild(dl); }
     dl.textContent = "";
-    var v = o.versions || {}, seen = {};
-    [].concat(v.images || [], v.extracted || [], v.downloaded || []).forEach(function (x) { if (!seen[x]) { seen[x] = 1; dl.appendChild(el("option", { value: x })); } });
+    allVersions(o).forEach(function (x) { dl.appendChild(el("option", { value: x })); });
     document.querySelectorAll("select[data-kind=backup]").forEach(function (sel) {
       var cur = sel.value; sel.textContent = "";
       (o.backups || []).forEach(function (b) { sel.appendChild(el("option", { value: b.name, text: b.name })); });
       if (cur) { sel.value = cur; }
     });
   }
-
-  // Actions tab.
-  function renderActions() {
-    var groups = {}, order = [];
-    state.actions.forEach(function (a) { if (!groups[a.group]) { groups[a.group] = []; order.push(a.group); } groups[a.group].push(a); });
-    var root = $("action-groups"); root.textContent = "";
-    order.forEach(function (g) {
-      if (g === "Settings") { return; }
-      var card = el("div", { class: "card" }, [el("h3", { text: g })]);
-      groups[g].forEach(function (a) {
-        var inputs = {};
-        var row = el("div", { class: "row" });
-        (a.params || []).forEach(function (p) {
-          var inp;
-          if (p.kind === "bool") { inp = el("input", { type: "checkbox" }); row.appendChild(el("label", { class: "muted" }, [inp, " " + p.label])); }
-          else if (p.kind === "backup") { inp = el("select", { "data-kind": "backup" }); row.appendChild(inp); }
-          else {
-            inp = el("input", { placeholder: p.label, autocomplete: "off" });
-            if (p.kind === "version") { inp.setAttribute("list", "versions-list"); inp.size = 9; }
-            if (p.kind === "int") { inp.type = "number"; inp.value = p.default || ""; inp.style.width = "6em"; }
-            if (p.kind === "url") { inp.type = "password"; inp.size = 40; }
-            row.appendChild(inp);
-          }
-          inputs[p.name] = inp;
-        });
-        var btn = el("button", { class: "act" + (a.danger ? " danger" : ""), text: a.title, onclick: function () {
-          var params = {};
-          Object.keys(inputs).forEach(function (k) { var i = inputs[k]; var v = i.type === "checkbox" ? String(i.checked) : i.value; if (v !== "" && v !== "false") { params[k] = v; } });
-          run(a.id, params).then(function (job) { if (job && inputs.url) { inputs.url.value = ""; } });
-        } });
-        row.insertBefore(btn, row.firstChild);
-        card.appendChild(el("div", { class: "action" }, [row, a.help ? el("p", { class: "help", text: a.help }) : null]));
-      });
-      root.appendChild(card);
-    });
-    var quick = $("dash-quick"); quick.textContent = "";
-    ["start", "restart", "reload", "backup", "stop"].forEach(function (id) {
-      var a = findAction(id);
-      if (a) { quick.appendChild(el("button", { class: "act" + (a.danger ? " danger" : ""), text: a.title, onclick: function () { run(id, {}); } })); quick.appendChild(document.createTextNode(" ")); }
-    });
-    if (state.overview) { fillLists(state.overview); }
+  function allVersions(o) {
+    var v = o.versions || {}, seen = {}, out = [];
+    [].concat(v.images || [], v.extracted || [], v.downloaded || []).forEach(function (x) { if (!seen[x]) { seen[x] = 1; out.push(x); } });
+    return out.sort(function (a, b) { return cmpVersion(b, a); });
   }
+
+  // Server tab.
+  function renderServer() {
+    var runBox = $("srv-run"); runBox.textContent = "";
+    ["start", "restart", "reload", "stop"].forEach(function (id) { var n = actLine(id, {}); if (n) { runBox.appendChild(n); } });
+    var ins = $("srv-inspect"); ins.textContent = "";
+    ["info", "status", "diag", "web", "validate", "version"].forEach(function (id) { var n = actLine(id, {}); if (n) { ins.appendChild(n); } });
+    var dz = $("srv-danger"); dz.textContent = "";
+    ["clean", "clean-all"].forEach(function (id) { var n = actLine(id, {}); if (n) { dz.appendChild(n); } });
+  }
+  $("srv-logs").addEventListener("click", function () { run("logs", { tail: $("srv-tail").value || "300" }); });
+  function fillButtons(box, list) {
+    box = $(box); box.textContent = "";
+    list.forEach(function (x) { var b = actButton(x[0], x[1] || {}, x[2], x[3]); if (b) { box.appendChild(b); } });
+  }
+  function renderSystemActions() {
+    fillButtons("sys-update-acts", [["self-update-check", {}, "Check for updates"],
+      ["self-update", function () { var p = {}; if ($("sys-tag").value.trim()) { p.version = $("sys-tag").value.trim(); } if ($("sys-force").checked) { p.force = "true"; } return p; }, "Upgrade vttctl and /admin", "primary"],
+      ["admin-restart", {}, "Restart /admin"]]);
+    fillButtons("sys-acts", [["system", {}, "Server status"], ["service", {}, "Service state"], ["validate", {}, "Check this distribution"]]);
+    fillButtons("sys-service", [["service-install", function () { return $("sys-autoupdate").checked ? { auto_update: "true" } : {}; }, "Install the service", "primary"], ["service-uninstall", {}, "Remove the service"]]);
+    fillButtons("sys-reboot", [["system-reboot", {}, "Reboot the server"]]);
+  }
+  function renderSystem(o) {
+    var u = o.update || {};
+    $("sys-update").textContent = u.available ? "update " + u.latest : u.latest ? "up to date" : "";
+    $("sys-update").className = "pill " + (u.available ? "info" : u.latest ? "ok" : "");
+    kv($("sys-versions"), [["Running", u.current || o.vttctl], ["Latest release", u.latest || "unknown (GitHub not reachable)"]]);
+  }
+
+  // Dev tab.
+  function renderDev(o) {
+    var d = o.dev || {};
+    $("dev-state").textContent = !o.devEnabled ? "disabled" : d.running ? "running" : "stopped";
+    $("dev-state").className = "pill " + (!o.devEnabled ? "" : d.running ? "ok" : "warn");
+    kv($("dev-info"), [["Enabled", o.devEnabled ? "yes (DEV_ENABLED)" : "no: set DEV_ENABLED=true in Settings"], ["FoundryVTT", (d.version || "—") + (d.devVer ? " (DEV_VER)" : " (same as production)")],
+      ["Production", o.defaultVersion], ["Data volume", d.volume ? "exists" : "not created yet"], ["URL", d.url ? el("a", { href: d.url, target: "_blank", rel: "noopener", text: d.url }) : ""]]);
+  }
+  function renderDevActions() {
+    fillButtons("dev-acts", [["dev", {}, "Status"], ["dev-diff", {}, "Compare with production"], ["dev-start", {}, "Start dev"], ["dev-stop", {}, "Stop dev"]]);
+  }
+  function worldsParam(id) { return $(id).value.split(/[\s,]+/).filter(Boolean).join(" "); }
+  $("dev-ver-go").addEventListener("click", function () { var v = $("dev-ver").value.trim(); run("dev-version", v ? { version: v } : {}); });
+  $("dev-imp-go").addEventListener("click", function () {
+    var p = {}, w = worldsParam("dev-imp-worlds");
+    if (w) { p.worlds = w; } if ($("dev-imp-packages").checked) { p.packages = "true"; } if ($("dev-imp-pause").checked) { p.pause = "true"; }
+    run("dev-import", p);
+  });
+  $("dev-pro-go").addEventListener("click", function () {
+    var p = {}, w = worldsParam("dev-pro-worlds");
+    if (w) { p.worlds = w; } if ($("dev-pro-packages").checked) { p.packages = "true"; }
+    if ($("dev-pro-keep").checked) { p.keep_version = "true"; } if ($("dev-pro-nobackup").checked) { p.no_backup = "true"; } if ($("dev-pro-force").checked) { p.force = "true"; }
+    run("dev-promote", p);
+  });
+
+  // Cloudflare address list (Settings).
+  var cfShown = false;
+  function renderCloudflare(o) {
+    var cf = o.cloudflare || {};
+    $("cf-state").textContent = cf.enabled ? "CLOUDFLARE_ONLY on" : "off";
+    $("cf-state").className = "pill " + (cf.enabled ? "ok" : "");
+    kv($("cf-info"), [["Source", cf.source === "builtin" ? "built into vttctl" : cf.source], ["Updated", cf.updated ? new Date(cf.updated).toLocaleString() : "—"],
+      ["Ranges", String((cf.ranges || []).length)], ["Always allowed", (cf.local || []).join(", ")]].concat(cf.error ? [["Error", cf.error]] : []));
+    if (!cfShown && cf.ranges) { cfShown = true; $("cf-list").value = cf.ranges.join("\n"); }
+  }
+  $("cf-save").addEventListener("click", function () {
+    var list = $("cf-list").value.split(/[\s,]+/).filter(function (x) { return x && x.charAt(0) !== "#"; });
+    if (!list.length) { $("cf-msg").textContent = "Enter at least one range, or use the built-in list."; return; }
+    cfAfter(run("cloudflare-set", { cidrs: list.join(" ") }, { stay: true, ask: true }));
+  });
+  function cfAfter(p) {
+    p.then(function (job) {
+      if (!job) { return; }
+      $("cf-msg").textContent = "Applying…";
+      waitJob(job.id).then(function (j) { $("cf-msg").textContent = j.state === "done" ? "Applied." : "Failed: see Jobs."; cfShown = false; refreshOverview(); });
+    });
+  }
+  function renderCloudflareActions() {
+    var box = $("cf-acts"); box.textContent = "";
+    [["cloudflare-update", "Download Cloudflare's list"], ["cloudflare-reset", "Use the built-in list"]].forEach(function (x) {
+      if (findAction(x[0])) { box.appendChild(el("button", { class: "act", text: x[1], onclick: function () { cfAfter(run(x[0], {}, { stay: true })); } })); }
+    });
+  }
+
+  // Releases tab.
+  function renderReleases(o) {
+    var v = o.versions || {}, body = $("rel-rows"); body.textContent = "";
+    var has = function (list, x) { return (list || []).indexOf(x) >= 0; };
+    $("rel-default").textContent = o.defaultVersion ? "default " + o.defaultVersion : "no default version";
+    allVersions(o).forEach(function (ver) {
+      var img = has(v.images, ver), ext = has(v.extracted, ver), zip = has(v.downloaded, ver), isDef = ver === o.defaultVersion;
+      var acts = el("td", { class: "acts" });
+      if (zip && !ext) { acts.appendChild(actButton("extract", { version: ver }, "Extract", "small")); }
+      if (ext || zip) { acts.appendChild(actButton("build", { version: ver }, img ? "Rebuild" : "Build", "small")); }
+      if (img && !isDef) { acts.appendChild(actButton("default", { version: ver }, "Make default", "small")); }
+      if (!isDef && (!o.defaultVersion || cmpVersion(ver, o.defaultVersion) > 0) && (ext || zip || img)) { acts.appendChild(actButton("upgrade", { version: ver }, "Upgrade to " + ver, "small primary")); }
+      if (!isDef) { acts.appendChild(actButton("cleanup", { version: ver }, "Delete", "small danger")); }
+      function mark(b) { return el("td", { class: b ? "yes" : "no", text: b ? "✓" : "—" }); }
+      body.appendChild(el("tr", {}, [el("td", {}, [el("strong", { text: ver }), isDef ? el("span", { class: "badge", text: "default" }) : null]), mark(zip), mark(ext), mark(img), acts]));
+    });
+    if (!allVersions(o).length) { body.appendChild(el("tr", {}, [el("td", { colspan: "5", class: "muted", text: "No versions yet: download one above." })])); }
+  }
+  $("rel-download").addEventListener("click", function () {
+    var url = $("rel-url").value.trim();
+    if (!url) { toast("Paste the timed download URL first.", "bad"); return; }
+    run("download", { url: url }).then(function (job) { if (job) { $("rel-url").value = ""; } });
+  });
+  $("rel-cleanup-all").addEventListener("click", function () { run("cleanup-all", {}); });
 
   // Backups tab.
   function renderBackups(o) {
     var body = $("bk-rows"); body.textContent = "";
     (o.backups || []).forEach(function (b) {
-      var actions = el("td");
-      actions.appendChild(el("button", { class: "act danger", text: "Restore", onclick: function () { openRestore(b, o); } }));
-      if (o.devEnabled) { actions.appendChild(el("button", { class: "act danger", text: "To dev", onclick: function () { run("restoredev", { file: b.name }); } })); }
-      actions.appendChild(el("button", { class: "act danger", text: "Delete", onclick: function () { run("backup-delete", { file: b.name }); } }));
+      var actions = el("td", { class: "acts" });
+      actions.appendChild(el("button", { class: "act small", text: "Inspect", onclick: function () { run("backup-inspect", { file: b.name }); } }));
+      actions.appendChild(el("button", { class: "act small danger", text: "Restore", onclick: function () { openRestore(b, o); } }));
+      if (o.devEnabled) { actions.appendChild(el("button", { class: "act small danger", text: "To dev", onclick: function () { run("restoredev", { file: b.name }); } })); }
+      actions.appendChild(el("button", { class: "act small danger", text: "Delete", onclick: function () { run("backup-delete", { file: b.name }); } }));
       var worlds = b.worlds ? b.worlds.map(function (w) { return w.id + " (" + (w.coreVersion || "?") + ")"; }).join(", ") : "read on restore";
       body.appendChild(el("tr", {}, [
         el("td", {}, [el("a", { href: "/backups/" + encodeURIComponent(b.name), text: b.name })]),
         el("td", { text: b.version || "—" }), el("td", { text: worlds || "none" }), el("td", { text: b.date || "—" }), el("td", { text: human(b.size) }),
-        el("td", {}, [el("code", { text: b.md5 || "" })]), actions
+        el("td", {}, [el("code", { text: b.md5 ? b.md5.slice(0, 10) + "…" : "", title: b.md5 || "" })]), actions
       ]));
     });
     if (!(o.backups || []).length) { body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "muted", text: "No backups yet." })])); }
@@ -346,12 +790,14 @@ tr.sel td { background:#272b35; }
       if (v === o.defaultVersion) { opt.selected = true; }
       sel.appendChild(opt);
     });
+    $("rs-merge").checked = false; $("rs-force").checked = false;
     $("rs-blocked").textContent = (b.blocked || []).length ? "Not possible: " + b.blocked.join("; ") : "";
     $("rs-go").disabled = !targets.length;
-    if (!targets.length) { $("rs-blocked").textContent = "No installed FoundryVTT version can run this backup. " + $("rs-blocked").textContent; }
+    if (!targets.length) { $("rs-blocked").textContent = "No installed FoundryVTT version can run this backup (build a newer one in Releases, or use force). " + $("rs-blocked").textContent; }
     $("rs-panel").hidden = false;
-    $("rs-panel").scrollIntoView && $("rs-panel").scrollIntoView();
+    if ($("rs-panel").scrollIntoView) { $("rs-panel").scrollIntoView(); }
   }
+  $("rs-force").addEventListener("change", function () { $("rs-go").disabled = !$("rs-to").options.length && !this.checked; });
   $("rs-cancel").addEventListener("click", function () { $("rs-panel").hidden = true; });
   $("rs-go").addEventListener("click", function () {
     var b = state.restore; if (!b) { return; }
@@ -359,9 +805,135 @@ tr.sel td { background:#272b35; }
     var to = $("rs-to").value;
     if (to && to !== (state.overview && state.overview.defaultVersion)) { p.to = to; }
     if ($("rs-backup-first").checked) { p.backup_first = "true"; }
+    if ($("rs-merge").checked) { p.merge = "true"; }
+    if ($("rs-force").checked) { p.force = "true"; }
     run("restore", p).then(function (job) { if (job) { $("rs-panel").hidden = true; } });
   });
   $("bk-create").addEventListener("click", function () { run("backup", $("bk-stop").checked ? { stop: "true" } : {}); });
+  function passwordForm(form, a, b, msg, action, min) {
+    function check() {
+      var p = $(a).value, q = $(b).value;
+      $(msg).className = "help";
+      if (!p) { $(msg).textContent = ""; return false; }
+      if (p.length < min) { $(msg).textContent = p.length + " characters: at least " + min + " needed."; return false; }
+      if (p !== q) { $(msg).textContent = q ? "The passwords do not match." : "Repeat the password."; return false; }
+      $(msg).textContent = "OK."; $(msg).className = "help okc"; return true;
+    }
+    $(a).addEventListener("input", check); $(b).addEventListener("input", check);
+    $(form).addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!check()) { $(msg).className = "help err"; return; }
+      run(action, { password: $(a).value }, { stay: true, ask: true }).then(function (job) {
+        if (!job) { return; }
+        $(a).value = ""; $(b).value = ""; $(msg).textContent = "Saving…";
+        waitJob(job.id).then(function (j) { $(msg).textContent = j.state === "done" ? "Password changed." : "Failed: see Jobs."; $(msg).className = "help " + (j.state === "done" ? "okc" : "err"); });
+      });
+    });
+  }
+  $("bkpw-gen").addEventListener("click", function () { run("backup-password", {}); });
+
+  // HTTPS tab.
+  function selectFill(sel, items, cur) {
+    sel.textContent = "";
+    items.forEach(function (it) { var o = typeof it === "string" ? { value: it, text: it } : it; sel.appendChild(el("option", { value: o.value, text: o.text })); });
+    if (cur !== undefined && items.some(function (it) { return (it.value || it) === cur; })) { sel.value = cur; }
+  }
+  var trShown = false;
+  function renderTraefik(o) {
+    var t = o.traefik || {};
+    var cfOn = ((o.cloudflare || {}).enabled);
+    var shown = t.mode === "off" && cfOn ? "cloudflare" : t.mode;
+    var modeText = { external: "external — through a Traefik you run", managed: "managed — vttctl's Traefik on ports 80 and 443" + (cfOn ? ", Cloudflare only" : ""), cloudflare: "Cloudflare serves HTTPS; nginx accepts only Cloudflare", off: t.https ? "off — HTTPS by a proxy in front" : "off — plain HTTP on nginx's port" }[shown] || t.mode;
+    var cur = [["Mode", modeText], ["Players use", t.url ? el("a", { href: t.url, target: "_blank", rel: "noopener", text: t.url }) : ""]];
+    if (t.mode === "external") { cur.push(["Network", t.network], ["Entry point", t.entrypoint], ["Resolver", t.certResolver || "Traefik's default certificate"]); }
+    if (t.mode === "managed") { cur.push(["Traefik", t.running ? "running" : "not running"], ["Certificate", t.certificate]); }
+    kv($("tr-current"), cur);
+    var box = $("tr-instances"); box.textContent = ""; box.className = "";
+    var inst = t.instances || [];
+    if (t.detectError) { box.appendChild(el("p", { class: "err", text: t.detectError })); }
+    if (!inst.length) { box.appendChild(el("p", { class: "muted", text: "No other Traefik is running here. Choose “Run Traefik for vttctl” for HTTPS." })); }
+    inst.forEach(function (i) {
+      box.appendChild(el("div", { class: "card", style: "margin:0 0 .5em" }, [el("strong", { text: i.name }), " ", el("span", { class: "muted", text: i.image }),
+        el("dl", { class: "kv", style: "margin-top:.3em" }, [
+          el("dt", { text: "Networks" }), el("dd", { text: (i.networks || []).join(", ") || "—" }),
+          el("dt", { text: "Entry points" }), el("dd", { text: (i.entrypoints || []).map(function (e) { return e.name + " (" + e.address + ")"; }).join(", ") || (i.fromFile ? "in its configuration file" : "—") }),
+          el("dt", { text: "Resolvers" }), el("dd", { text: (i.resolvers || []).join(", ") || "—" })]),
+        i.docker ? null : el("p", { class: "warnc", text: "It does not read Docker labels (--providers.docker=true is missing)." })]));
+    });
+    if (trShown) { return; }
+    trShown = true;
+    $("tr-hostname").value = t.hostname || ""; $("tr-domain").value = t.domain || ""; $("tr-email").value = t.email || "";
+    var mode = t.mode === "external" && !inst.length ? (t.https ? "external" : "managed") : shown;
+    $("tr-cf").checked = !!cfOn;
+    $("tr-port").value = (o.settings || {}).NGINX_PROD_PORT || "";
+    $("tr-offhttps").checked = t.mode === "off" && !cfOn && !!t.https;
+    document.querySelectorAll("input[name=tr-mode]").forEach(function (r) { r.checked = r.value === mode; });
+    selectFill($("tr-instance"), inst.map(function (i, n) { return { value: String(n), text: i.name }; }).concat([{ value: "manual", text: "Other (type the values)" }]));
+    trInstance(); trMode();
+  }
+  function trSelected() { var i = $("tr-instance").value; var t = (state.overview || {}).traefik || {}; return i === "manual" ? null : (t.instances || [])[+i]; }
+  function trInstance() {
+    var i = trSelected(), t = (state.overview || {}).traefik || {};
+    var nets = i ? i.networks || [] : [t.network || "frontend"];
+    var eps = i && (i.entrypoints || []).length ? i.entrypoints : [{ name: t.entrypoint || "web", address: "" }, { name: "websecure", address: "" }];
+    selectFill($("tr-network"), nets, t.network);
+    selectFill($("tr-entrypoint"), eps.map(function (e) { return { value: e.name, text: e.name + (e.address ? " (" + e.address + ")" : "") }; }), t.entrypoint);
+    var https = eps.filter(function (e) { return /:443$/.test(e.address); })[0];
+    if (https && !(t.mode === "external" && t.entrypoint)) { $("tr-entrypoint").value = https.name; }
+    selectFill($("tr-resolver"), [{ value: "none", text: "none (Traefik's default certificate)" }].concat((i ? i.resolvers || [] : []).map(function (r) { return { value: r, text: r }; })), t.certResolver || ((i && (i.resolvers || [])[0]) || "none"));
+    trEntrypoint();
+  }
+  function trEntrypoint() {
+    var i = trSelected(), name = $("tr-entrypoint").value;
+    var ep = i ? (i.entrypoints || []).filter(function (e) { return e.name === name; })[0] : null;
+    if (ep && ep.address) { $("tr-https").checked = /:443$/.test(ep.address); }
+    else if (!i) { $("tr-https").checked = /secure|https/i.test(name); }
+  }
+  function trMode() {
+    var m = (document.querySelector("input[name=tr-mode]:checked") || {}).value;
+    $("tr-external").hidden = m !== "external"; $("tr-managed").hidden = m !== "managed";
+    $("tr-plain").hidden = m !== "cloudflare" && m !== "off";
+    $("tr-cf-steps").hidden = m !== "cloudflare";
+    $("tr-offhttps-l").hidden = $("tr-offhttps-v").hidden = m !== "off";
+    var port = +$("tr-port").value, cfPorts = [80, 8080, 8880, 2052, 2082, 2086, 2095];
+    $("tr-port-help").textContent = m === "cloudflare" && port && cfPorts.indexOf(port) < 0 ? "Cloudflare does not proxy HTTP to port " + port + ": use 80, 8080, 8880, 2052, 2082, 2086 or 2095." : "Players' HTTP port on this server (NGINX_PROD_PORT).";
+    $("tr-port-help").className = "help" + ($("tr-port-help").textContent.indexOf("does not") >= 0 ? " warnc" : "");
+    var fqdn = [$("tr-hostname").value.trim(), $("tr-domain").value.trim()].filter(Boolean).join(".");
+    $("tr-fqdn").textContent = fqdn ? "Public name: " + fqdn : "";
+    $("tr-newurl").textContent = "https://" + (fqdn || "…") + "/admin/";
+  }
+  $("tr-instance").addEventListener("change", trInstance);
+  $("tr-entrypoint").addEventListener("change", trEntrypoint);
+  ["tr-hostname", "tr-domain", "tr-port"].forEach(function (id) { $(id).addEventListener("input", trMode); });
+  document.querySelectorAll("input[name=tr-mode]").forEach(function (r) { r.addEventListener("change", trMode); });
+  $("tr-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var m = (document.querySelector("input[name=tr-mode]:checked") || {}).value;
+    if (!m) { toast("Choose how players connect.", "bad"); return; }
+    var p = { mode: m };
+    if ($("tr-hostname").value.trim()) { p.hostname = $("tr-hostname").value.trim(); }
+    if ($("tr-domain").value.trim()) { p.domain = $("tr-domain").value.trim(); }
+    if (m === "external") {
+      p.network = $("tr-network").value; p.entrypoint = $("tr-entrypoint").value; p.certresolver = $("tr-resolver").value;
+      if ($("tr-https").checked) { p.https = "true"; }
+    }
+    if (m === "managed" && $("tr-email").value.trim()) { p.email = $("tr-email").value.trim(); }
+    if (m === "managed" && $("tr-cf").checked) { p.cloudflare = "true"; }
+    if ((m === "cloudflare" || m === "off") && $("tr-port").value && $("tr-port").value !== String(((state.overview || {}).settings || {}).NGINX_PROD_PORT)) { p.port = $("tr-port").value; }
+    if (m === "off" && $("tr-offhttps").checked) { p.https = "true"; }
+    if ($("tr-norestart").checked) { p.no_restart = "true"; }
+    run("traefik-setup", p).then(function (job) {
+      if (!job) { return; }
+      trShown = false;
+      waitJob(job.id).then(function (j) {
+        if (j.state !== "done") { toast("HTTPS setup failed: see its log.", "bad"); return; }
+        refreshOverview().then(function () {
+          var url = ((state.overview || {}).traefik || {}).url;
+          $("tr-msg").textContent = "Done. Players use " + url + (m === "managed" ? " — this page is now at " + url + "/admin/" : "");
+        });
+      });
+    });
+  });
 
   // Settings tab.
   var settingsShown = false;
@@ -369,23 +941,111 @@ tr.sel td { background:#272b35; }
     if (settingsShown || !o.settings) { return; }
     settingsShown = true;
     var form = $("settings-form"); form.textContent = "";
+    var help = o.settingsHelp || {}, groups = {}, order = [];
     (o.settingsKeys || Object.keys(o.settings)).forEach(function (k) {
-      var v = o.settings[k], inp;
-      if (v === "true" || v === "false") { inp = el("select", { name: k }, [el("option", { value: "true", text: "true" }), el("option", { value: "false", text: "false" })]); inp.value = v; }
-      else { inp = el("input", { name: k, value: v, autocomplete: "off" }); }
-      inp.setAttribute("data-orig", v);
-      form.appendChild(el("label", { text: k, for: "set-" + k })); inp.id = "set-" + k; form.appendChild(inp);
+      var g = (help[k] || {}).group || "Other";
+      if (!groups[g]) { groups[g] = []; order.push(g); }
+      groups[g].push(k);
+    });
+    order.forEach(function (g) {
+      var fs = el("fieldset", {}, [el("legend", { text: g })]), grid = el("div", { class: "fields" });
+      groups[g].forEach(function (k) {
+        var h = help[k] || {}, v = o.settings[k], inp;
+        if (h.type === "bool" || v === "true" || v === "false") { inp = el("select", { name: k }, [el("option", { value: "true", text: "true" }), el("option", { value: "false", text: "false" })]); }
+        else if (h.type === "choice") { inp = el("select", { name: k }, (h.options || []).map(function (x) { return el("option", { value: x, text: x }); })); }
+        else { inp = el("input", { name: k, autocomplete: "off", spellcheck: "false" }); if (h.type === "port") { inp.type = "number"; inp.min = "1"; inp.max = "65535"; } }
+        inp.value = v; inp.id = "set-" + k;
+        inp.setAttribute("data-orig", v);
+        inp.addEventListener("input", markChanged); inp.addEventListener("change", markChanged);
+        grid.appendChild(el("label", { for: "set-" + k, class: "mono", text: k }));
+        grid.appendChild(el("div", { class: "val" }, [inp, h.help ? el("p", { class: "help", text: h.help }) : null]));
+      });
+      fs.appendChild(grid); form.appendChild(fs);
     });
   }
-  $("settings-save").addEventListener("click", function () {
+  function markChanged() {
+    var n = 0;
+    document.querySelectorAll("#settings-form [name]").forEach(function (i) { var c = i.value !== i.getAttribute("data-orig"); i.classList.toggle("changed", c); if (c) { n++; } });
+    $("settings-msg").textContent = n ? n + " unsaved change" + (n > 1 ? "s" : "") : "";
+  }
+  function changedSettings() {
     var params = {};
     document.querySelectorAll("#settings-form [name]").forEach(function (i) { if (i.value !== i.getAttribute("data-orig")) { params[i.name] = i.value; } });
+    return params;
+  }
+  function saveSettings(restart) {
+    var params = changedSettings();
     if (!Object.keys(params).length) { $("settings-msg").textContent = "Nothing changed."; return; }
-    run("config-set", params).then(function (job) {
-      if (job) { $("settings-msg").textContent = "Saving… restart to apply."; document.querySelectorAll("#settings-form [name]").forEach(function (i) { i.setAttribute("data-orig", i.value); }); }
+    run("config-set", params, { stay: true, ask: true }).then(function (job) {
+      if (!job) { return; }
+      $("settings-msg").textContent = "Saving…";
+      waitJob(job.id).then(function (j) {
+        if (j.state !== "done") { $("settings-msg").textContent = "Not saved: see the job log."; toast("Settings not saved: see Jobs.", "bad"); return; }
+        document.querySelectorAll("#settings-form [name]").forEach(function (i) { i.setAttribute("data-orig", i.value); });
+        markChanged();
+        $("settings-msg").textContent = restart ? "Saved; restarting…" : "Saved. Restart to apply.";
+        if (restart) { run("restart", {}); }
+      });
     });
+  }
+  $("settings-save").addEventListener("click", function () { saveSettings(false); });
+  $("settings-save-restart").addEventListener("click", function () { saveSettings(true); });
+  $("settings-reset").addEventListener("click", function () {
+    document.querySelectorAll("#settings-form [name]").forEach(function (i) { i.value = i.getAttribute("data-orig"); });
+    markChanged();
   });
-  $("settings-restart").addEventListener("click", function () { run("restart", {}); });
+
+  // All commands: one form per catalog action.
+  function renderActions() {
+    var groups = {}, order = [];
+    state.actions.forEach(function (a) { if (!groups[a.group]) { groups[a.group] = []; order.push(a.group); } groups[a.group].push(a); });
+    var root = $("action-groups"); root.textContent = "";
+    order.forEach(function (g) {
+      var card = el("div", { class: "card" }, [el("h3", { text: g })]);
+      groups[g].forEach(function (a) {
+        if (a.terminal) {
+          card.appendChild(el("div", { class: "stack", style: "padding:.4em 0" }, [el("button", { class: "act", text: a.title, onclick: function () { showTab("terminal"); openTerminal(a.id); } }), el("p", { class: "help", text: a.help })]));
+          return;
+        }
+        if (a.params && a.params.length === 1 && a.params[0].kind === "settings") {
+          card.appendChild(el("div", { class: "stack", style: "padding:.4em 0" }, [el("button", { class: "act", text: a.title, onclick: function () { showTab("settings"); } }), el("p", { class: "help", text: a.help })]));
+          return;
+        }
+        var inputs = {}, fields = el("div", { class: "row" });
+        (a.params || []).forEach(function (p) {
+          var inp;
+          if (p.kind === "bool") { inp = el("input", { type: "checkbox" }); fields.appendChild(el("label", { class: "check" }, [inp, p.label])); }
+          else if (p.kind === "backup") { inp = el("select", { "data-kind": "backup", "aria-label": p.label }); fields.appendChild(inp); }
+          else if (p.kind === "choice") { inp = el("select", { "aria-label": p.label }, p.options.map(function (x) { return el("option", { value: x, text: x }); })); fields.appendChild(inp); }
+          else {
+            inp = el("input", { placeholder: p.label, "aria-label": p.label, autocomplete: "off" });
+            if (p.kind === "version") { inp.setAttribute("list", "versions-list"); inp.size = 9; }
+            if (p.kind === "int") { inp.type = "number"; inp.value = p.default || ""; inp.style.width = "6em"; }
+            if (p.kind === "url" || p.kind === "password") { inp.type = "password"; inp.size = 30; inp.setAttribute("autocomplete", p.kind === "password" ? "new-password" : "off"); }
+            if (p.kind === "email") { inp.type = "email"; }
+            fields.appendChild(inp);
+          }
+          inputs[p.name] = inp;
+        });
+        var btn = el("button", { class: "act" + (a.danger ? " danger" : ""), text: a.title, onclick: function () {
+          var params = {};
+          Object.keys(inputs).forEach(function (k) { var i = inputs[k]; var v = i.type === "checkbox" ? String(i.checked) : i.value; if (v !== "" && v !== "false") { params[k] = v; } });
+          run(a.id, params).then(function (job) { if (job) { Object.keys(inputs).forEach(function (k) { if (inputs[k].type === "password") { inputs[k].value = ""; } }); } });
+        } });
+        fields.insertBefore(btn, fields.firstChild);
+        card.appendChild(el("div", { style: "padding:.45em 0;border-top:1px solid var(--line)" }, [fields, a.help ? el("p", { class: "help", text: a.help }) : null]));
+      });
+      root.appendChild(card);
+    });
+    var quick = $("dash-quick"); quick.textContent = "";
+    ["start", "restart", "reload", "backup", "stop"].forEach(function (id) { var b = actButton(id, {}); if (b) { quick.appendChild(b); } });
+    renderServer();
+    renderSystemActions();
+    renderDevActions();
+    renderCloudflareActions();
+    renderTerminalActions();
+    if (state.overview) { fillLists(state.overview); renderAlerts(state.overview); renderReleases(state.overview); renderBackups(state.overview); }
+  }
 
   // Uploads (resumable, chunked).
   var up = { xhr: null, paused: false };
@@ -403,8 +1063,11 @@ tr.sel td { background:#272b35; }
   $("up-pause").addEventListener("click", function () { up.paused = true; if (up.xhr) { up.xhr.abort(); } });
   $("up-discard").addEventListener("click", function () {
     var f = $("up-file").files[0];
-    if (!f || !window.confirm("Discard the partial upload of " + f.name + "?")) { return; }
-    api("DELETE", "/uploads/" + encodeURIComponent(f.name)).then(function () { $("up-progress").value = 0; upStatus("Partial upload discarded."); });
+    if (!f) { return; }
+    openModal({ title: "Discard the partial upload of " + f.name + "?", ok: "Discard", danger: true, body: [el("p", { class: "help", text: "The part already on the server is deleted; the next upload starts from the beginning." })] }).then(function (yes) {
+      if (!yes) { return; }
+      api("DELETE", "/uploads/" + encodeURIComponent(f.name)).then(function () { $("up-progress").value = 0; upStatus("Partial upload discarded."); });
+    });
   });
   $("up-start").addEventListener("click", function () {
     var f = $("up-file").files[0];
@@ -434,7 +1097,8 @@ tr.sel td { background:#272b35; }
         upStatus("Checking " + file.name + "…");
         api("POST", "/uploads/" + encodeURIComponent(file.name) + "/complete?total=" + file.size).then(function (j) {
           if (j.httpStatus !== 200) { finish("Upload failed: " + j.error, true); return; }
-          finish("Uploaded " + file.name + " (" + human(j.size) + ", md5 " + j.md5 + "). It is listed on /backups.");
+          finish("Uploaded " + file.name + " (" + human(j.size) + ", md5 " + j.md5 + "). It is listed above and on /backups.");
+          toast("Uploaded " + file.name + ".", "ok");
           $("up-progress").value = file.size;
           refreshOverview();
         });
@@ -475,7 +1139,148 @@ tr.sel td { background:#272b35; }
   }
   window.addEventListener("beforeunload", function (e) { if (up.xhr) { e.preventDefault(); e.returnValue = ""; } });
 
+  // Troubleshoot tab.
+  var tsLabels = { ok: ["ok", "OK"], warn: ["warn", "warning"], fail: ["bad", "failed"], skip: ["", "skipped"] };
+  function loadReport() {
+    return api("GET", "/troubleshoot").then(function (r) {
+      var ul = $("ts-steps");
+      if (r.httpStatus !== 200) { ul.textContent = ""; ul.appendChild(el("li", { class: "muted", text: r.error || "No report yet." })); $("ts-shot-card").hidden = true; return; }
+      $("ts-state").textContent = r.ok ? "reachable" : "problem found";
+      $("ts-state").className = "pill " + (r.ok ? "ok" : "bad");
+      $("ts-when").textContent = r.started ? new Date(r.started).toLocaleString() + " — " + (r.url || "") : "";
+      $("ts-summary").textContent = r.summary || "";
+      $("ts-summary").className = r.ok ? "okc" : "err";
+      ul.textContent = "";
+      (r.steps || []).forEach(function (st) {
+        var l = tsLabels[st.status] || ["", st.status];
+        ul.appendChild(el("li", {}, [
+          el("div", { class: "head" }, [el("span", { class: "pill " + l[0], text: l[1] }), el("strong", { text: st.title }), el("span", { class: "muted", text: st.detail })]),
+          st.hint ? el("p", { class: "hint", text: "→ " + st.hint }) : null,
+          st.log ? el("pre", { text: st.log }) : null]));
+      });
+      $("ts-shot-card").hidden = !r.screenshot;
+      if (r.screenshot) { $("ts-shot").src = "api/troubleshoot/screenshot?t=" + encodeURIComponent(r.started || Date.now()); }
+    }).catch(function () {});
+  }
+  $("ts-run").addEventListener("click", function () {
+    $("ts-run").disabled = true;
+    run("troubleshoot", $("ts-shot-on").checked ? { screenshot: "true" } : {}, { stay: true }).then(function (job) {
+      if (!job) { $("ts-run").disabled = false; return; }
+      $("ts-state").textContent = "checking…"; $("ts-state").className = "pill run";
+      waitJob(job.id).then(function () { $("ts-run").disabled = false; loadReport(); });
+    });
+  });
+  // A second opinion from the user's own network: no-cors only tells
+  // whether the address answered at all, which is the useful part here.
+  $("ts-browser").addEventListener("click", function () {
+    var url = (state.overview || {}).publicURL;
+    if (!url) { $("ts-browser-msg").textContent = "No public address configured."; return; }
+    var origin = ""; try { origin = new URL(url).origin; } catch (e) { /* invalid */ }
+    if (origin !== location.origin) {
+      // The page's CSP only allows requests to this origin: let the user look.
+      window.open(url, "_blank", "noopener");
+      $("ts-browser-msg").textContent = "Opened " + url + " in a new tab: if FoundryVTT's page appears, it works from your network."; $("ts-browser-msg").className = "help";
+      return;
+    }
+    $("ts-browser-msg").textContent = "Connecting to " + url + "…";
+    var t0 = Date.now(), ctl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) { ctl.abort(); } }, 10000);
+    fetch(url.replace(/\/$/, "") + "/api/status", { mode: "no-cors", cache: "no-store", credentials: "omit", signal: ctl ? ctl.signal : undefined }).then(function () {
+      $("ts-browser-msg").textContent = "This browser reached " + url + " in " + (Date.now() - t0) + " ms."; $("ts-browser-msg").className = "help okc";
+    }, function (e) {
+      $("ts-browser-msg").textContent = "This browser could not reach " + url + " (" + (e && e.name === "AbortError" ? "timeout" : "connection, DNS or certificate error") + "). Run the checks above for the cause."; $("ts-browser-msg").className = "help err";
+    }).then(function () { clearTimeout(timer); });
+  });
+  document.querySelector("#tabs button[data-tab=troubleshoot]").addEventListener("click", loadReport);
+
+  // Terminal tab: xterm.js is loaded on first use.
+  var term = { lib: null, xterm: null, fit: null, id: null, es: null, queue: "", sending: false };
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) { var s = el("script", { src: src }); s.onload = resolve; s.onerror = reject; document.head.appendChild(s); });
+  }
+  function xtermLib() {
+    if (term.lib) { return term.lib; }
+    document.head.appendChild(el("link", { rel: "stylesheet", href: "vendor/xterm.css" }));
+    term.lib = loadScript("vendor/xterm.js").then(function () { return loadScript("vendor/addon-fit.js"); });
+    return term.lib;
+  }
+  function renderTerminalActions() {
+    var box = $("term-acts"); box.textContent = "";
+    state.actions.filter(function (a) { return a.terminal; }).forEach(function (a) {
+      box.appendChild(el("button", { class: "act", text: a.title, title: a.help || "", onclick: function () { openTerminal(a.id); } }));
+    });
+  }
+  function refreshTerminals() {
+    return api("GET", "/terminals").then(function (j) {
+      var box = $("term-sessions"); box.textContent = "";
+      (j.terminals || []).forEach(function (t) {
+        box.appendChild(el("span", { class: "pill " + (t.done ? "" : "ok") + (t.id === term.id ? " info" : ""), text: t.title + (t.done ? " (ended)" : "") }));
+        if (t.id !== term.id && !t.done) { box.appendChild(el("button", { class: "act small", text: "Show", onclick: function () { connect(t.id, t.title); } })); }
+        box.appendChild(el("button", { class: "act small danger", text: "Close", onclick: function () { closeTerminal(t.id); } }));
+      });
+    }).catch(function () {});
+  }
+  function closeTerminal(id) {
+    api("DELETE", "/terminals/" + encodeURIComponent(id)).then(function () {
+      if (id === term.id) { disconnect(); $("term-title").textContent = ""; }
+      refreshTerminals();
+    });
+  }
+  function disconnect() {
+    if (term.es) { term.es.close(); term.es = null; }
+    if (term.xterm) { term.xterm.dispose(); term.xterm = null; }
+    term.id = null; $("term-box").textContent = "";
+  }
+  function openTerminal(id) {
+    api("POST", "/terminals", { action: id, params: {} }).then(function (j) {
+      if (j.httpStatus !== 201) { toast("Terminal not started: " + j.error, "bad"); return; }
+      connect(j.terminal.id, j.terminal.title);
+      refreshTerminals();
+    });
+  }
+  function sendInput() {
+    if (term.sending || !term.queue || !term.id) { return; }
+    var data = term.queue.slice(0, 4096); term.queue = term.queue.slice(data.length); term.sending = true;
+    fetch(API + "/terminals/" + encodeURIComponent(term.id) + "/input", { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "vttctl", "Content-Type": "application/octet-stream" }, body: data })
+      .then(function (r) { if (r.status === 404) { term.queue = ""; } }, function () {})
+      .then(function () { term.sending = false; sendInput(); });
+  }
+  function resize() {
+    if (!term.xterm || !term.id) { return; }
+    try { term.fit.fit(); } catch (e) { return; }
+    api("POST", "/terminals/" + encodeURIComponent(term.id) + "/resize", { cols: term.xterm.cols, rows: term.xterm.rows }).catch(function () {});
+  }
+  function connect(id, title) {
+    disconnect();
+    term.id = id; $("term-title").textContent = title;
+    xtermLib().then(function () {
+      if (term.id !== id) { return; }
+      var x = term.xterm = new window.Terminal({ cursorBlink: true, convertEol: false, fontSize: 14, scrollback: 5000, fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" });
+      term.fit = new window.FitAddon.FitAddon();
+      x.loadAddon(term.fit);
+      x.open($("term-box"));
+      x.onData(function (d) { term.queue += d; sendInput(); });
+      resize(); x.focus();
+      var dec = new TextDecoder();
+      var es = term.es = new EventSource(API + "/terminals/" + encodeURIComponent(id) + "/stream");
+      es.onmessage = function (e) {
+        var bin = atob(e.data), bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+        x.write(dec.decode(bytes, { stream: true }));
+      };
+      es.addEventListener("exit", function () { es.close(); term.es = null; refreshTerminals(); });
+      es.onerror = function () { if (es.readyState === 2) { refreshTerminals(); } };
+    }, function () { toast("Could not load the terminal emulator.", "bad"); });
+  }
+  window.addEventListener("resize", function () { clearTimeout(term.rt); term.rt = setTimeout(resize, 150); });
+  document.querySelector("#tabs button[data-tab=terminal]").addEventListener("click", function () { refreshTerminals(); setTimeout(resize, 0); });
+
   // Start.
+  passwordForm("bkpw-form", "bkpw-1", "bkpw-2", "bkpw-msg", "backup-password-set", 15);
+  passwordForm("adpw-form", "adpw-1", "adpw-2", "adpw-msg", "admin-password", 15);
+  showTab(location.hash.slice(1) || "dash");
+  if (location.hash === "#troubleshoot") { loadReport(); }
+  if (location.hash === "#terminal") { refreshTerminals(); }
   api("GET", "/actions").then(function (j) {
     state.actions = j.actions || [];
     state.maxChunk = j.maxChunk || state.maxChunk;
@@ -484,12 +1289,12 @@ tr.sel td { background:#272b35; }
   refreshOverview(); refreshJobs();
   (function loop() {
     setTimeout(function () {
-      var p = jobsRunning() ? refreshJobs() : Promise.resolve();
+      var p = jobsRunning() || Object.keys(state.waiters).length ? refreshJobs() : Promise.resolve();
       Promise.resolve(p).then(loop, loop);
     }, 2000);
   })();
   setInterval(function () { if (!jobsRunning()) { refreshJobs(); } refreshOverview(); }, 10000);
-  window.vttctlAdmin = { state: state, run: run, refreshJobs: refreshJobs, refreshOverview: refreshOverview };
+  window.vttctlAdmin = { state: state, run: run, refreshJobs: refreshJobs, refreshOverview: refreshOverview, showTab: showTab };
 })();
 </script>
 </body>

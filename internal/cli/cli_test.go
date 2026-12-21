@@ -5,7 +5,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/llozanos81/vttctl/internal/agent"
+	"github.com/llozanos81/vttctl/internal/backup"
 	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/execx"
 	"github.com/llozanos81/vttctl/internal/prompt"
@@ -37,6 +41,9 @@ func newHarness(t *testing.T) *harness {
 		Stdout: h.stdout, Stderr: h.stderr, Version: "1.0.0-test",
 		Now:       func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
 		StatusURL: "http://127.0.0.1:1/api/status", // unreachable unless a test overrides it
+		// Never reach GitHub, Cloudflare or public DNS from unit tests.
+		ReleaseAPI: "http://127.0.0.1:1/latest", ReleaseBase: "http://127.0.0.1:1/dl",
+		CloudflareURL: "http://127.0.0.1:1/ips", DoHURL: "http://127.0.0.1:1/dns",
 	}
 	return h
 }
@@ -64,6 +71,13 @@ func (h *harness) mustFind(t *testing.T, prefix string) execx.Call {
 	return c
 }
 
+// prodCompose is the docker compose prefix for the production project
+// once `start` has written the Traefik override.
+func (h *harness) prodCompose() string {
+	return "docker compose -p foundryvtt_prod -f " + filepath.Join(h.home, "docker", "docker-compose.yml") +
+		" -f " + filepath.Join(h.home, "docker", "docker-compose.traefik.yml")
+}
+
 func envValue(env []string, key string) string {
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, key+"="); ok {
@@ -89,8 +103,34 @@ func TestValidateFreshHost(t *testing.T) {
 	}
 	h.mustFind(t, "docker volume create foundryvtt_UserData")
 	h.mustFind(t, "docker network create frontend")
-	if !strings.Contains(h.stderr.String(), "Backups page login created: user admin, password ") {
-		t.Errorf("password not shown:\n%s", h.stderr)
+	// Not a terminal: the first password goes to a private file, not the log.
+	assertPasswordFile(t, filepath.Join(h.home, "secrets", "backups-password.txt"), filepath.Join(h.home, "docker", "nginx", "auth", "backups.htpasswd"), h.stderr.String())
+}
+
+// assertPasswordFile checks a generated password saved to a private file
+// matches the login, is private, and never appears in the log.
+func assertPasswordFile(t *testing.T, file, htpasswd, log string) {
+	t.Helper()
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("password file: %v\n%s", err, log)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("%s mode %v, want 0600", file, info.Mode().Perm())
+	}
+	pw, _ := os.ReadFile(file)
+	p := strings.TrimSpace(string(pw))
+	if len(p) != 20 || strings.Contains(log, p) {
+		t.Errorf("password %q missing or logged:\n%s", p, log)
+	}
+	line, _ := os.ReadFile(htpasswd)
+	user, hash, _ := strings.Cut(strings.TrimSpace(string(line)), ":")
+	salt := strings.SplitN(hash, "$", 4)[2]
+	if user != "admin" || backup.SHA512Crypt(p, salt) != hash {
+		t.Errorf("password file does not match %s", htpasswd)
+	}
+	if hi, err := os.Stat(htpasswd); err != nil || hi.Mode().Perm() != 0o600 {
+		t.Errorf("%s must be private: %v", htpasswd, err)
 	}
 }
 
@@ -120,9 +160,9 @@ func TestStart(t *testing.T) {
 		t.Fatalf("%v\n%s", err, h.stderr)
 	}
 	compose := filepath.Join(h.home, "docker", "docker-compose.yml")
-	c := h.mustFind(t, "docker compose -p foundryvtt_prod -f "+compose+" up -d --remove-orphans")
+	c := h.mustFind(t, "docker compose -p foundryvtt_prod -f "+compose+" -f "+filepath.Join(h.home, "docker", "docker-compose.traefik.yml")+" up -d --remove-orphans")
 	vars, _ := base64.StdEncoding.DecodeString(envValue(c.Cmd.Env, "VARS"))
-	if string(vars) != "FQDN=vtt.example.com\nPROXY_PORT=443\nUPNP=false\n" {
+	if string(vars) != "FQDN=vtt.example.com\nPROXY_PORT=443\nUPNP=false\nPROXY_SSL=true\n" {
 		t.Errorf("VARS=%q", vars)
 	}
 	if envValue(c.Cmd.Env, "TAG") != "13.346" || envValue(c.Cmd.Env, "FOUNDRY_UID") != "3100" {
@@ -489,26 +529,34 @@ func TestStartManagesWebAgent(t *testing.T) {
 		}
 	}
 
-	countRestarts := func() int {
-		n := 0
-		for _, c := range h.fake.Commands() {
-			if strings.HasSuffix(c, " restart web") {
-				n++
-			}
+	// Compose recreates the services that run the binary or read the nginx
+	// config when these labels change, instead of vttctl restarting them.
+	sum := sha256.Sum256([]byte("binary-v1"))
+	if got := envValue(up.Cmd.Env, "VTTCTL_BINARY_SHA256"); got != hex.EncodeToString(sum[:]) {
+		t.Errorf("VTTCTL_BINARY_SHA256=%q", got)
+	}
+	if len(envValue(up.Cmd.Env, "NGINX_CONFIG_SHA256")) != 64 {
+		t.Errorf("NGINX_CONFIG_SHA256 missing: %v", up.Cmd.Env)
+	}
+	for _, c := range h.fake.Commands() {
+		if strings.Contains(c, " restart ") {
+			t.Errorf("start restarts a service itself: %s", c)
 		}
-		return n
 	}
-	if countRestarts() != 1 {
-		t.Errorf("first start should restart nginx once for the new config: %q", h.fake.Commands())
+	// An upgraded vttctl changes the label, so `up -d` recreates auth and agent.
+	if err := os.WriteFile(self, []byte("binary-v2"), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	h.fake.Calls = nil
 	if err := h.run("start"); err != nil {
 		t.Fatal(err)
 	}
-	if countRestarts() != 1 {
-		t.Errorf("unchanged config restarted nginx again")
+	sum = sha256.Sum256([]byte("binary-v2"))
+	if got := envValue(h.mustFind(t, "docker compose -p foundryvtt_prod").Cmd.Env, "VTTCTL_BINARY_SHA256"); got != hex.EncodeToString(sum[:]) {
+		t.Errorf("after upgrade VTTCTL_BINARY_SHA256=%q", got)
 	}
 
-	// Disabled: no profile, no binary update, and a leftover agent is removed.
+	// Disabled: no profile, and a leftover agent is removed.
 	h2 := newHarness(t)
 	h2.app.Executable = h.app.Executable
 	h2.writeEnv(t, "DEFAULT_VER=13.346\nWEB_ADMIN=false\n")
@@ -516,8 +564,9 @@ func TestStartManagesWebAgent(t *testing.T) {
 	if err := h2.run("start"); err != nil {
 		t.Fatalf("%v\n%s", err, h2.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(h2.home, "bin", "vttctl")); err == nil {
-		t.Error("agent binary installed although WEB_ADMIN=false")
+	// The auth service runs the binary even without /admin.
+	if _, err := os.Stat(filepath.Join(h2.home, "bin", "vttctl")); err != nil {
+		t.Errorf("vttctl not installed for the auth service: %v", err)
 	}
 	if up := h2.mustFind(t, "docker compose -p foundryvtt_prod"); !strings.Contains(strings.Join(up.Cmd.Env, "\n"), "COMPOSE_PROFILES=\n") &&
 		!strings.HasSuffix(strings.Join(up.Cmd.Env, "\n"), "COMPOSE_PROFILES=") {
@@ -533,9 +582,29 @@ func TestAdminPasswordSetAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, _ := os.ReadFile(path)
-	if !strings.HasPrefix(string(first), "admin:$6$") || !strings.Contains(h.stderr.String(), "Admin interface login: user admin, password ") {
-		t.Fatalf("reset: %q\n%s", first, h.stderr)
+	// The generated password is printed alone on stdout, never in the log.
+	pw := strings.TrimSpace(h.stdout.String())
+	salt := strings.SplitN(strings.TrimPrefix(strings.TrimSpace(string(first)), "admin:"), "$", 4)
+	if !strings.HasPrefix(string(first), "admin:$6$") || len(pw) != 20 || strings.Contains(h.stderr.String(), pw) ||
+		backup.SHA512Crypt(pw, salt[2]) != strings.TrimPrefix(strings.TrimSpace(string(first)), "admin:") {
+		t.Fatalf("reset: %q stdout %q\n%s", first, pw, h.stderr)
 	}
+	// --output-file writes a new private file and prints nothing.
+	h.stdout.Reset()
+	out := filepath.Join(t.TempDir(), "pw")
+	if err := h.run("admin", "password", "--reset", "--output-file", out); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(out); err != nil || len(strings.TrimSpace(string(b))) != 20 || h.stdout.Len() != 0 {
+		t.Errorf("--output-file: %q %v stdout %q", b, err, h.stdout)
+	}
+	if err := h.run("admin", "password", "--reset", "--output-file", out); err == nil {
+		t.Error("--output-file overwrote an existing file")
+	}
+	if err := h.run("admin", "password", "--stdin", "--output-file", out+"2"); err == nil {
+		t.Error("--output-file without --generate accepted")
+	}
+	first, _ = os.ReadFile(path)
 	h.app.Stdin = strings.NewReader("correct horse battery\n")
 	if err := h.run("admin", "password", "--stdin", "--user", "gm"); err != nil {
 		t.Fatal(err)
@@ -569,9 +638,7 @@ func TestValidateCreatesAdminLogin(t *testing.T) {
 	if err := h.run("validate"); err != nil {
 		t.Fatalf("%v\n%s", err, h.stderr)
 	}
-	if !strings.Contains(h.stderr.String(), "Admin interface login created: user admin, password ") {
-		t.Errorf("admin password not shown:\n%s", h.stderr)
-	}
+	assertPasswordFile(t, filepath.Join(h.home, "secrets", "admin-password.txt"), filepath.Join(h.home, "docker", "nginx", "auth", "admin.htpasswd"), h.stderr.String())
 	h2 := newHarness(t)
 	h2.writeEnv(t, "WEB_ADMIN=false\n")
 	h2.fake.On("docker version", execx.Response{Stdout: "29.4.2\n"})
@@ -667,5 +734,245 @@ func TestUpgradeRefusesTooOldWorlds(t *testing.T) {
 	// --force goes on (and then fails here because 13.351 is not downloaded).
 	if err := h.run("upgrade", "13.351", "--force"); err == nil || !strings.Contains(err.Error(), "not downloaded") {
 		t.Errorf("--force: %v", err)
+	}
+}
+
+func TestRefreshAppliesUpgradeWithoutTouchingFoundry(t *testing.T) {
+	h := newHarness(t)
+	self := filepath.Join(t.TempDir(), "vttctl-bin")
+	if err := os.WriteFile(self, []byte("binary-v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.app.Executable = func() (string, error) { return self, nil }
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	ps := "docker ps --filter label=com.docker.compose.project=foundryvtt_prod --filter label=com.docker.compose.service="
+	h.fake.On(ps+"web", execx.Response{Stdout: "web1\n"})
+	h.fake.On(ps+"app", execx.Response{Stdout: "app1\n"})
+	h.fake.On(h.prodCompose()+" config --hash app", execx.Response{Stdout: "app newhash\n"})
+	h.fake.On("docker inspect --format", execx.Response{Stdout: "oldhash\n"})
+	if err := h.run("refresh"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.home, "bin", "vttctl")); string(b) != "binary-v2" {
+		t.Errorf("binary not installed: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(h.home, "docker", "nginx", "foundry.conf")); err != nil {
+		t.Errorf("managed files not written: %v", err)
+	}
+	h.mustFind(t, h.prodCompose()+" up -d --no-deps web auth ddb agent")
+	for _, c := range h.fake.Commands() {
+		if strings.Contains(c, " up ") && !strings.HasSuffix(c, " up -d --no-deps web auth ddb agent") ||
+			strings.Contains(c, " stop") || strings.Contains(c, " restart") || strings.Contains(c, " exec ") || strings.Contains(c, " rm ") {
+			t.Errorf("refresh touched FoundryVTT: %s", c)
+		}
+	}
+	if !strings.Contains(h.stderr.String(), "run `vttctl restart` when no one is playing") {
+		t.Errorf("changed app settings not reported:\n%s", h.stderr)
+	}
+}
+
+func TestRefreshStoppedOrNotInstalled(t *testing.T) {
+	h := newHarness(t)
+	if err := h.run("refresh"); err != nil || len(h.fake.Calls) != 0 {
+		t.Fatalf("no install: %v %q", err, h.fake.Commands())
+	}
+	if _, err := os.Stat(h.home); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("refresh created %s without an install", h.home)
+	}
+
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	if err := h.run("refresh"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	for _, c := range h.fake.Commands() {
+		if strings.Contains(c, " up ") {
+			t.Errorf("stopped stack started: %s", c)
+		}
+	}
+	if !strings.Contains(h.stderr.String(), "next `vttctl start`") {
+		t.Errorf("missing hint:\n%s", h.stderr)
+	}
+}
+
+func stubNetwork(t *testing.T, answers bool, resolves []string) {
+	t.Helper()
+	oldLookup, oldPort := lookupHost, portAnswers
+	lookupHost = func(context.Context, string) ([]string, error) {
+		if resolves == nil {
+			return nil, errors.New("no such host")
+		}
+		return resolves, nil
+	}
+	portAnswers = func(int) bool { return answers }
+	t.Cleanup(func() { lookupHost, portAnswers = oldLookup, oldPort })
+}
+
+func TestTraefikSetupManaged(t *testing.T) {
+	h := newHarness(t)
+	stubNetwork(t, false, nil)
+	h.writeEnv(t, "DEFAULT_VER=13.346\n# keep me\n")
+	if err := h.run("traefik", "setup", "--mode", "managed", "--hostname", "vtt", "--domain", "example.com", "--email", "gm@example.com"); err == nil ||
+		!strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("saved without --yes: %v", err)
+	}
+	if err := h.run("--yes", "traefik", "setup", "--mode", "managed", "--hostname", "vtt", "--domain", "example.com", "--email", "gm@example.com"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	env, _ := os.ReadFile(filepath.Join(h.home, ".env"))
+	for _, want := range []string{"# keep me", "TRAEFIK=managed", "SSL_ENABLED=true", "PUBLIC_PROD_PORT=443", "DOMAIN=example.com", "ACME_EMAIL=gm@example.com"} {
+		if !strings.Contains(string(env), want) {
+			t.Errorf(".env misses %q:\n%s", want, env)
+		}
+	}
+	if !strings.Contains(h.stderr.String(), "does not resolve yet") {
+		t.Errorf("no DNS warning:\n%s", h.stderr)
+	}
+	for _, c := range h.fake.Commands() {
+		if strings.HasPrefix(c, "docker compose") {
+			t.Errorf("stopped stack started: %s", c)
+		}
+	}
+
+	// start writes the override and the routes, and keeps nginx local.
+	h.fake.Calls = nil
+	if err := h.run("start"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	up := h.mustFind(t, h.prodCompose()+" up -d --remove-orphans")
+	if got := envValue(up.Cmd.Env, "COMPOSE_PROFILES"); got != "agent,traefik" {
+		t.Errorf("COMPOSE_PROFILES=%q", got)
+	}
+	if got := envValue(up.Cmd.Env, "NGINX_PROD_PUBLISH"); got != "127.0.0.1:30000" {
+		t.Errorf("NGINX_PROD_PUBLISH=%q", got)
+	}
+	override, _ := os.ReadFile(filepath.Join(h.home, "docker", "docker-compose.traefik.yml"))
+	if !strings.Contains(string(override), "acme.email=gm@example.com") {
+		t.Errorf("override:\n%s", override)
+	}
+	dyn, _ := os.ReadFile(filepath.Join(h.home, "traefik", "dynamic", "vttctl.yml"))
+	if !strings.Contains(string(dyn), "Host(`vtt.example.com`)") {
+		t.Errorf("routes:\n%s", dyn)
+	}
+	if info, err := os.Stat(filepath.Join(h.home, "traefik", "acme")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("acme dir: %v %v", info, err)
+	}
+
+	// Back to off: players use nginx again, without HTTPS.
+	if err := h.run("--yes", "traefik", "setup", "--mode", "off"); err != nil {
+		t.Fatal(err)
+	}
+	env, _ = os.ReadFile(filepath.Join(h.home, ".env"))
+	for _, want := range []string{"TRAEFIK=off", "SSL_ENABLED=false", "PUBLIC_PROD_PORT=30000"} {
+		if !strings.Contains(string(env), want) {
+			t.Errorf(".env misses %q:\n%s", want, env)
+		}
+	}
+}
+
+func TestTraefikSetupManagedPortTaken(t *testing.T) {
+	h := newHarness(t)
+	stubNetwork(t, false, []string{"203.0.113.5"})
+	h.writeEnv(t, "DEFAULT_VER=13.346\n")
+	h.fake.On("docker ps --filter publish=80", execx.Response{Stdout: "other-proxy\n"})
+	err := h.run("--yes", "traefik", "setup", "--mode", "managed", "--hostname", "vtt", "--domain", "example.com")
+	if err == nil || !strings.Contains(err.Error(), "port 80 is used by the container other-proxy") {
+		t.Fatalf("got %v", err)
+	}
+	stubNetwork(t, true, []string{"203.0.113.5"})
+	h2 := newHarness(t)
+	h2.writeEnv(t, "DEFAULT_VER=13.346\n")
+	if err := h2.run("--yes", "traefik", "setup", "--mode", "managed", "--hostname", "vtt", "--domain", "example.com"); err == nil || !strings.Contains(err.Error(), "listens on port 80") {
+		t.Fatalf("got %v", err)
+	}
+	h3 := newHarness(t)
+	h3.writeEnv(t, "DEFAULT_VER=13.346\n")
+	stubNetwork(t, false, nil)
+	if err := h3.run("--yes", "traefik", "setup", "--mode", "managed"); err == nil || !strings.Contains(err.Error(), "not a public DNS name") {
+		t.Fatalf("localhost accepted: %v", err)
+	}
+}
+
+func TestTraefikSetupExternalDetected(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=13.346\nHOSTNAME=vtt\nDOMAIN=example.com\nTRUSTED_PROXIES=10.0.0.1\n")
+	h.fake.On("docker ps --format", execx.Response{Stdout: "abc\ttraefik:v3.0.2\tsrc\n"})
+	h.fake.On("docker inspect abc", execx.Response{Stdout: `[{"Id":"abc","Name":"/proxy-1","Args":["--providers.docker=true","--entrypoints.web.address=:80","--entrypoints.websecure.address=:443","--certificatesresolvers.le.acme.tlschallenge=true"],"Config":{"Image":"traefik:v3.0.2"},"NetworkSettings":{"Networks":{"proxy":{}}}}]`})
+	h.fake.On("docker network inspect --format", execx.Response{Stdout: "172.30.0.0/16 \n"})
+	if err := h.run("--yes", "traefik", "setup", "--mode", "external"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	env, _ := os.ReadFile(filepath.Join(h.home, ".env"))
+	for _, want := range []string{"TRAEFIK=external", "TRAEFIK_NETWORK=proxy", "TRAEFIK_ENTRYPOINT=websecure", "TRAEFIK_CERTRESOLVER=le", "SSL_ENABLED=true", "PUBLIC_PROD_PORT=443", "TRUSTED_PROXIES=10.0.0.1,172.30.0.0/16"} {
+		if !strings.Contains(string(env), want) {
+			t.Errorf(".env misses %q:\n%s", want, env)
+		}
+	}
+	h.fake.Calls = nil
+	if err := h.run("start"); err != nil {
+		t.Fatalf("%v\n%s", err, h.stderr)
+	}
+	h.mustFind(t, "docker network inspect proxy")
+	override, _ := os.ReadFile(filepath.Join(h.home, "docker", "docker-compose.traefik.yml"))
+	if !strings.Contains(string(override), "tls.certresolver=le") || !strings.Contains(string(override), "name: proxy") {
+		t.Errorf("override:\n%s", override)
+	}
+	out := h.stdout.Len()
+	if err := h.run("traefik"); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.stdout.String()[out:]; !strings.Contains(s, "external") || !strings.Contains(s, "proxy-1") || !strings.Contains(s, "https://vtt.example.com") {
+		t.Errorf("status:\n%s", s)
+	}
+}
+
+// Every /admin action must be a command line the real CLI accepts.
+func TestAdminActionsMatchTheCLI(t *testing.T) {
+	dir := t.TempDir()
+	const file = "foundry_userdata_13.351-20261220.tar"
+	if err := os.WriteFile(filepath.Join(dir, file), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	full := map[string]string{
+		"file": file, "version": "13.351", "to": "13.351", "tail": "10", "url": "https://r.example/x.zip",
+		"mode": "managed", "hostname": "vtt", "domain": "example.com", "email": "a@example.com", "network": "proxy",
+		"entrypoint": "websecure", "certresolver": "le", "password": "fifteen-chars-ok",
+	}
+	for _, act := range agent.Catalog(true) {
+		p := map[string]string{}
+		for _, d := range act.Params {
+			switch d.Kind {
+			case agent.KindSettings:
+				p["HOSTNAME"] = "vtt"
+			case agent.KindBool:
+				p[d.Name] = "true"
+			case agent.KindTag:
+				p[d.Name] = "v1.4.0"
+			case agent.KindCIDRs:
+				p[d.Name] = "173.245.48.0/20, 2400:cb00::/32"
+			case agent.KindWorlds:
+				p[d.Name] = "world-one, world2"
+			case agent.KindPort:
+				p[d.Name] = "8080"
+			default:
+				p[d.Name] = full[d.Name]
+			}
+		}
+		args, err := act.CommandLine(p, dir)
+		if err != nil {
+			t.Errorf("%s: %v", act.ID, err)
+			continue
+		}
+		root := NewRootCmd(newHarness(t).app)
+		cmd, rest, err := root.Find(args)
+		if err != nil || cmd == root {
+			t.Errorf("%s: %q is not a command: %v", act.ID, args, err)
+			continue
+		}
+		if err := cmd.ParseFlags(rest); err != nil {
+			t.Errorf("%s: %q: %v", act.ID, args, err)
+		}
+		if err := cmd.ValidateArgs(cmd.Flags().Args()); err != nil {
+			t.Errorf("%s: %q: %v", act.ID, args, err)
+		}
 	}
 }

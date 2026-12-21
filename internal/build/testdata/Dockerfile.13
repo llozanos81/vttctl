@@ -39,7 +39,8 @@ RUN set -xe \
     && addgroup -g ${FOUNDRY_GID} -S foundry \
     && adduser -g ${FOUNDRY_GID} -S foundry -G foundry \
     && usermod -u ${FOUNDRY_UID} foundry \
-    && npm install -g uuid@latest pm2 \
+    && npm install -g --ignore-scripts --no-audit --no-fund pm2@7.1.4 \
+    && npm cache clean --force \
     && apk del --no-cache npm shadow \
     && mkdir -p /home/foundry/userdata \
     && chown -R foundry:foundry /home/foundry/ \

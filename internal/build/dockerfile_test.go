@@ -38,7 +38,10 @@ func render(t *testing.T, d Data) string {
 //   - the .npmrc cleanup moved after `apk add` and made non-fatal (it broke
 //     builds on hosts where find exits non-zero);
 //   - `npm install -g npm@latest` removed (npm 12 needs Node 22+ and broke
-//     every v9-v12 build).
+//     every v9-v12 build);
+//   - pm2 pinned and installed without lifecycle scripts, and the unused
+//     `uuid@latest` dropped (supply-chain hardening). Every npm line is
+//     replaced by one marker; TestPM2Pinned checks the new line.
 func normalize(s string) string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
@@ -46,6 +49,11 @@ func normalize(s string) string {
 		switch {
 		case l == "", l == "ARG BUILD_VER", strings.Contains(l, ".npmrc"),
 			strings.HasPrefix(l, "# Remove obsolete npmrc"), l == `&& npm install -g npm@latest \`:
+			continue
+		case strings.HasPrefix(l, "&& npm install -g ") || l == `&& npm cache clean --force \`:
+			if len(out) == 0 || out[len(out)-1] != "<npm>" {
+				out = append(out, "<npm>")
+			}
 			continue
 		}
 		out = append(out, l)
@@ -165,5 +173,18 @@ func TestDockerIgnore(t *testing.T) {
 	got = DockerIgnore("12.343", true)
 	if !strings.HasSuffix(got, "12.343/*\n!12.343/package.json\n!12.343/resources\n12.343/resources/*\n!12.343/resources/app\n") {
 		t.Errorf("Electron build keeps its desktop runtime: %q", got)
+	}
+}
+
+func TestPM2Pinned(t *testing.T) {
+	for _, d := range cases {
+		got := render(t, d)
+		want := "npm install -g --ignore-scripts --no-audit --no-fund pm2@" + d.PM2() + " "
+		if !strings.Contains(got, want) || strings.Contains(got, "@latest") || strings.Contains(got, "uuid") {
+			t.Errorf("v%d: pm2 not pinned:\n%s", d.Major, got)
+		}
+	}
+	if (Data{Major: 10}).PM2() != PM2VersionNode16 || (Data{Major: 11}).PM2() != PM2Version {
+		t.Error("pm2 version by Node.js generation")
 	}
 }

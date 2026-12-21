@@ -22,7 +22,16 @@ func TestSupportLevel(t *testing.T) {
 		{"debian", "9", "x86_64", Unsupported},
 		{"rocky", "9.2", "x86_64", Supported},
 		{"centos", "7", "x86_64", Supported},
-		{"arch", "", "x86_64", NotTested},
+		{"arch", "", "x86_64", Supported},
+		{"debian", "13", "aarch64", Supported},
+		{"almalinux", "10.0", "x86_64", Supported},
+		{"amzn", "2023", "aarch64", Supported},
+		{"amzn", "2", "x86_64", Unsupported},
+		{"fedora", "43", "x86_64", Supported},
+		{"opensuse-leap", "15.6", "x86_64", Supported},
+		{"alpine", "3.22.1", "aarch64", Supported},
+		{"alpine", "3.18.0", "x86_64", Unsupported},
+		{"gentoo", "2.17", "x86_64", NotTested},
 		{"ubuntu", "26.04", "armv7l", Unsupported},
 	}
 	for _, tc := range cases {

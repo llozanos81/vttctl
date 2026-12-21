@@ -6,14 +6,18 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/md5" //nolint:gosec // test checksum
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const worldScript = `set -e
@@ -317,6 +321,176 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("login-security", func(t *testing.T) {
+		e.t = t
+		// Security headers, and no version banners.
+		r := e.request(http.MethodGet, "/backups/", "admin", e.backupsPW, nil, nil)
+		if r.code != 200 || r.header.Get("X-Frame-Options") != "DENY" || !strings.Contains(r.header.Get("Content-Security-Policy"), "frame-ancestors 'none'") ||
+			r.header.Get("X-Content-Type-Options") != "nosniff" || r.header.Get("Server") != "nginx" {
+			t.Errorf("/backups headers: %d %v", r.code, r.header)
+		}
+		if r := e.request(http.MethodGet, "/", "", "", nil, nil); r.header.Get("X-Powered-By") != "" || r.header.Get("Server") != "nginx" {
+			t.Errorf("/ headers: %v", r.header)
+		}
+
+		// A password generated from /admin is never in the job log and can
+		// be read once.
+		id, state, log := e.jobID("backup-password", nil, "")
+		if state != "done" {
+			t.Fatalf("backup-password: %s\n%s", state, log)
+		}
+		sec := e.admin(http.MethodPost, "/jobs/"+id+"/secret", nil)
+		pw, _ := sec.json["password"].(string)
+		if sec.code != 200 || len(pw) != 20 || strings.Contains(log, pw) {
+			t.Fatalf("secret: %d %s\n%s", sec.code, sec.body, log)
+		}
+		if again := e.admin(http.MethodPost, "/jobs/"+id+"/secret", nil); again.code != 404 {
+			t.Errorf("password shown twice: %d", again.code)
+		}
+		if r := e.request(http.MethodGet, "/backups/", "admin", pw, nil, nil); r.code != 200 {
+			t.Errorf("new /backups password: %d", r.code)
+		}
+		e.backupsPW = pw
+
+		// 5 failed logins lock the address out, even for the right
+		// password and on the other login.
+		for i := 1; i <= 4; i++ {
+			if r := e.request(http.MethodGet, "/admin/", "admin", fmt.Sprintf("wrong-%d", i), nil, nil); r.code != 401 {
+				t.Fatalf("failed login %d: %d", i, r.code)
+			}
+		}
+		r = e.request(http.MethodGet, "/admin/", "admin", "wrong-5", nil, nil)
+		if r.code != 429 || r.header.Get("Retry-After") != "60" {
+			t.Fatalf("5th failed login: %d Retry-After=%q %s", r.code, r.header.Get("Retry-After"), r.body)
+		}
+		if r := e.request(http.MethodGet, "/admin/", "admin", e.adminPW, nil, nil); r.code != 429 {
+			t.Errorf("locked out, right password: %d", r.code)
+		}
+		if r := e.request(http.MethodGet, "/backups/", "admin", e.backupsPW, nil, nil); r.code != 429 {
+			t.Errorf("locked out, /backups: %d", r.code)
+		}
+		authID := strings.TrimSpace(e.mustDocker("ps", "-q", "--filter", "label=com.docker.compose.project=foundryvtt_prod", "--filter", "label=com.docker.compose.service=auth"))
+		if logs, _ := e.docker("logs", authID); !strings.Contains(logs, "locked out for 1m0s") {
+			t.Errorf("auth service did not log the lockout:\n%s", logs)
+		}
+		// The auth service is read-only and has no Docker socket.
+		if out := e.mustDocker("inspect", "--format", "{{.HostConfig.ReadonlyRootfs}} {{len .HostConfig.CapDrop}} {{range .Mounts}}{{.Destination}} {{end}}", authID); !strings.HasPrefix(out, "true 1") || strings.Contains(out, "docker.sock") {
+			t.Errorf("auth container: %s", out)
+		}
+		// A restart clears lockouts.
+		e.ok("restart")
+		e.waitRunning(current.Version)
+		if r := e.request(http.MethodGet, "/admin/", "admin", e.adminPW, nil, nil); r.code != 200 {
+			t.Errorf("after restart: %d", r.code)
+		}
+	})
+
+	t.Run("vttctl-upgrade", func(t *testing.T) {
+		e.t = t
+		// The README way: run install.sh again. It replaces the binary and
+		// applies it to the running install. nginx, the login service and
+		// the /admin agent must run the new version; FoundryVTT must not
+		// restart.
+		ids := func() map[string]string {
+			m := map[string]string{}
+			for _, svc := range []string{"app", "web", "auth", "agent"} {
+				m[svc] = strings.TrimSpace(e.mustDocker("ps", "-q", "--no-trunc", "--filter", "label=com.docker.compose.project=foundryvtt_prod", "--filter", "label=com.docker.compose.service="+svc))
+				if m[svc] == "" {
+					t.Fatalf("%s is not running", svc)
+				}
+			}
+			return m
+		}
+		before := ids()
+		if v := e.admin(http.MethodGet, "/actions", nil).json["version"]; v != "e2e" {
+			t.Fatalf("agent version before: %v", v)
+		}
+
+		mirror := filepath.Join(e.work, "mirror")
+		asset := "vttctl_linux_" + runtime.GOARCH
+		build := exec.Command("go", "build", "-o", filepath.Join(mirror, asset), "-ldflags", "-X main.version=e2e-upgraded", "./cmd/vttctl")
+		build.Dir = repoRoot(t)
+		build.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build: %v\n%s", err, out)
+		}
+		b, _ := os.ReadFile(filepath.Join(mirror, asset))
+		sum := sha256.Sum256(b)
+		if err := os.WriteFile(filepath.Join(mirror, "checksums.txt"), []byte(hex.EncodeToString(sum[:])+"  "+asset+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(http.FileServer(http.Dir(mirror)))
+		defer srv.Close()
+
+		cmd := exec.Command("sh", filepath.Join(repoRoot(t), "install.sh"))
+		cmd.Env = append(e.environ(), "VTTCTL_DOWNLOAD_URL="+srv.URL, "PREFIX="+filepath.Dir(e.bin), "VTTCTL_HOME="+e.home, "VTTCTL_VERIFY=skip")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("install.sh: %v\n%s", err, out)
+		}
+		for _, want := range []string{"Upgraded: vttctl e2e (", "-> vttctl e2e-upgraded (", "Applying the upgrade to " + e.home} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("install.sh output misses %q:\n%s", want, out)
+			}
+		}
+
+		after := ids()
+		if after["app"] != before["app"] {
+			t.Error("upgrading vttctl restarted FoundryVTT")
+		}
+		if after["web"] != before["web"] {
+			t.Error("nginx was recreated although its config did not change")
+		}
+		for _, svc := range []string{"auth", "agent"} {
+			if after[svc] == before[svc] {
+				t.Errorf("%s still runs the old vttctl", svc)
+			}
+		}
+		e.waitRunning(current.Version)
+		deadline := time.Now().Add(time.Minute)
+		var v any
+		for time.Now().Before(deadline) {
+			if v = e.admin(http.MethodGet, "/actions", nil).json["version"]; v == "e2e-upgraded" {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if v != "e2e-upgraded" {
+			t.Errorf("/admin runs vttctl %v, want e2e-upgraded", v)
+		}
+		if r := e.request(http.MethodGet, "/backups/", "admin", e.backupsPW, nil, nil); r.code != 200 {
+			t.Errorf("/backups after the upgrade: %d", r.code)
+		}
+		// Running it again changes nothing.
+		e.ok("refresh")
+		if again := ids(); again["auth"] != after["auth"] || again["agent"] != after["agent"] || again["app"] != after["app"] {
+			t.Error("a second refresh recreated containers")
+		}
+	})
+
+	t.Run("admin-features", func(t *testing.T) {
+		e.t = t
+		t.Run("terminal", func(t *testing.T) { e.t = t; e.adminTerminal(t) })
+		t.Run("troubleshoot", func(t *testing.T) { e.t = t; e.adminTroubleshoot(t) })
+		t.Run("cloudflare", func(t *testing.T) { e.t = t; e.cloudflareMode(t, current.Version) })
+		t.Run("dev", func(t *testing.T) { e.t = t; e.devWorkflow(t, current.Version) })
+		t.Run("host-services", func(t *testing.T) { e.t = t; e.hostServices(t) })
+		t.Run("self-update", func(t *testing.T) { e.t = t; e.selfUpdateFromMirror(t) })
+		t.Run("files-under-home", func(t *testing.T) { e.t = t; e.filesUnderHome(t) })
+	})
+
+	t.Run("traefik", func(t *testing.T) {
+		e.t = t
+		if os.Getenv("VTTCTL_E2E_DOCKER_HOST") != "" {
+			t.Skip("needs ports 80 and 443 of a Docker-in-Docker daemon")
+		}
+		e.traefikExternal(t, current.Version)
+		e.traefikManaged(t)
+		// Back to plain nginx for the teardown.
+		e.ok("--yes", "traefik", "setup", "--mode", "off")
+		e.waitRunning(current.Version)
+	})
+
 	t.Run("teardown", func(t *testing.T) {
 		e.t = t
 		e.ok("-y", "clean", "--all")
@@ -368,6 +542,7 @@ func (e *env) jsdom(t *testing.T) {
 		"JSDOM_DIR="+os.Getenv("VTTCTL_E2E_JSDOM"),
 		"ADMIN_URL="+e.url("/admin/"),
 		"ADMIN_PW="+e.adminPW,
+		"BACKUPS_PW="+e.backupsPW,
 		"WORK="+e.work,
 	)
 	out, err := cmd.CombinedOutput()

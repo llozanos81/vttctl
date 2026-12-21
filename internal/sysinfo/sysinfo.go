@@ -24,13 +24,26 @@ const (
 )
 
 // supported lists tested releases per /etc/os-release ID. Versions are
-// VERSION_ID for Ubuntu and Debian and the major version for RHEL clones.
+// VERSION_ID, or its major version for the IDs in majorOnly.
 var supported = map[string][]string{
-	"ubuntu": {"20.04", "22.04", "24.04", "26.04"},
-	"debian": {"10", "11", "12"},
-	"centos": {"7"},
-	"rocky":  {"8", "9"},
+	"ubuntu":        {"20.04", "22.04", "24.04", "26.04"},
+	"debian":        {"10", "11", "12", "13"},
+	"centos":        {"7"},
+	"rocky":         {"8", "9", "10"},
+	"almalinux":     {"8", "9", "10"},
+	"rhel":          {"8", "9", "10"},
+	"ol":            {"8", "9"},
+	"amzn":          {"2023"},
+	"fedora":        {"41", "42", "43"},
+	"opensuse-leap": {"15", "16"},
+	"alpine":        {"3.21", "3.22", "3.23"},
 }
+
+// majorOnly compares only the major version.
+var majorOnly = map[string]bool{"centos": true, "rocky": true, "almalinux": true, "rhel": true, "ol": true, "opensuse-leap": true}
+
+// rolling distributions have no release to compare: any is supported.
+var rolling = map[string]bool{"arch": true, "opensuse-tumbleweed": true}
 
 // OS describes the distribution.
 type OS struct {
@@ -104,13 +117,22 @@ func SupportLevel(o OS, arch string) string {
 	if arch != "x86_64" && arch != "aarch64" {
 		return Unsupported
 	}
+	if rolling[o.ID] {
+		return Supported
+	}
 	versions, known := supported[o.ID]
 	if !known {
 		return NotTested
 	}
 	v := o.VersionID
-	if o.ID == "centos" || o.ID == "rocky" {
+	if majorOnly[o.ID] {
 		v, _, _ = strings.Cut(v, ".")
+	}
+	if o.ID == "alpine" {
+		// 3.22.1 -> 3.22
+		if parts := strings.Split(v, "."); len(parts) > 2 {
+			v = parts[0] + "." + parts[1]
+		}
 	}
 	for _, s := range versions {
 		if s == v {

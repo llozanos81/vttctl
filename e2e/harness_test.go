@@ -6,6 +6,7 @@
 //
 //	make e2e                                  # fake releases for every major
 //	VTTCTL_E2E_ZIPS=~/foundry-zips make e2e   # real FoundryVTT zips where present
+//	go test -tags e2e -run TestDistros ./e2e  # install.sh on every supported distribution
 //
 // Environment:
 //
@@ -15,6 +16,7 @@
 //	VTTCTL_E2E_WORKDIR      work directory (default: a new dir in /var/tmp)
 //	VTTCTL_E2E_KEEP=1       keep the daemon and work directory for debugging
 //	VTTCTL_E2E_JSDOM        directory with node_modules/jsdom: also drive /admin in jsdom
+//	VTTCTL_E2E_DISTROS      images for TestDistros (install.sh + status per distribution)
 package e2e
 
 import (
@@ -44,9 +46,13 @@ type env struct {
 	dockerHost string
 	prodPort   int
 	devPort    int
-	adminPW    string
-	backupsPW  string
-	dockerGID  string
+	// httpPort and httpsPort reach ports 80 and 443 of the test daemon,
+	// where Traefik listens.
+	httpPort  int
+	httpsPort int
+	adminPW   string
+	backupsPW string
+	dockerGID string
 }
 
 func repoRoot(t *testing.T) string {
@@ -83,7 +89,7 @@ func host(t *testing.T, args ...string) string {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	e := &env{t: t, prodPort: freePort(t), devPort: freePort(t)}
+	e := &env{t: t, prodPort: freePort(t), devPort: freePort(t), httpPort: freePort(t), httpsPort: freePort(t)}
 	e.work = os.Getenv("VTTCTL_E2E_WORKDIR")
 	if e.work == "" {
 		// Not /tmp: docker:dind mounts its own tmpfs there, which would hide
@@ -115,6 +121,8 @@ func setup(t *testing.T) *env {
 			"-p", "127.0.0.1::2375",
 			"-p", fmt.Sprintf("127.0.0.1:%d:%d", e.prodPort, e.prodPort),
 			"-p", fmt.Sprintf("127.0.0.1:%d:%d", e.devPort, e.devPort),
+			"-p", fmt.Sprintf("127.0.0.1:%d:80", e.httpPort),
+			"-p", fmt.Sprintf("127.0.0.1:%d:443", e.httpsPort),
 			"docker:dind", "--host=tcp://0.0.0.0:2375", "--host=unix:///var/run/docker.sock")
 		t.Cleanup(func() {
 			if keep {
@@ -242,9 +250,10 @@ func (e *env) appExec(script string, args ...string) string {
 }
 
 type httpResult struct {
-	code int
-	body []byte
-	json map[string]any
+	code   int
+	body   []byte
+	json   map[string]any
+	header http.Header
 }
 
 func (e *env) request(method, path, user, pw string, body io.Reader, headers map[string]string) httpResult {
@@ -266,7 +275,7 @@ func (e *env) request(method, path, user, pw string, body io.Reader, headers map
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	r := httpResult{code: resp.StatusCode, body: b}
+	r := httpResult{code: resp.StatusCode, body: b, header: resp.Header}
 	_ = json.Unmarshal(b, &r.json)
 	return r
 }
@@ -292,11 +301,18 @@ func (e *env) admin(method, path string, body any) httpResult {
 // away while nginx or the agent restart.
 func (e *env) job(action string, params map[string]string, confirm string) (state, log string) {
 	e.t.Helper()
+	_, state, log = e.jobID(action, params, confirm)
+	return state, log
+}
+
+// jobID is job, also returning the job ID.
+func (e *env) jobID(action string, params map[string]string, confirm string) (id, state, log string) {
+	e.t.Helper()
 	r := e.admin(http.MethodPost, "/jobs", map[string]any{"action": action, "params": params, "confirm": confirm})
 	if r.code != http.StatusAccepted {
 		e.t.Fatalf("start %s: %d %s", action, r.code, r.body)
 	}
-	id := r.json["job"].(map[string]any)["id"].(string)
+	id = r.json["job"].(map[string]any)["id"].(string)
 	deadline := time.Now().Add(20 * time.Minute)
 	for time.Now().Before(deadline) {
 		time.Sleep(2 * time.Second)
@@ -306,11 +322,11 @@ func (e *env) job(action string, params map[string]string, confirm string) (stat
 		}
 		job := d.json["job"].(map[string]any)
 		if job["state"] != "running" {
-			return job["state"].(string), fmt.Sprint(d.json["log"])
+			return id, job["state"].(string), fmt.Sprint(d.json["log"])
 		}
 	}
 	e.t.Fatalf("job %s (%s) did not finish", id, action)
-	return "", ""
+	return id, "", ""
 }
 
 func (e *env) mustJob(action string, params map[string]string, confirm string) string {

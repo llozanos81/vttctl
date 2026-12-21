@@ -8,6 +8,7 @@ package logx
 import (
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,10 +25,19 @@ const (
 type Logger struct {
 	mu    sync.Mutex
 	w     io.Writer
+	file  io.Writer // uncolored copy of every line, e.g. a File
+	tag   string    // the command, shown in the file's lines
 	color bool
 	debug bool
 	// Now returns the timestamp for each line; tests replace it.
 	Now func() time.Time
+}
+
+// WithFile also writes every line, without colors, to f, tagged with the
+// command that wrote it (several vttctl processes share the file).
+func (l *Logger) WithFile(f io.Writer, tag string) *Logger {
+	l.file, l.tag = f, tag
+	return l
 }
 
 // New returns a Logger writing to w.
@@ -46,8 +56,12 @@ func (l *Logger) line(level, color, suffix, format string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	msg := fmt.Sprintf(format, args...)
-	fmt.Fprintf(l.w, "[%s] [%s] %s %s%s\n",
-		l.Now().Format("2006-01-02 15:04:05"), level, l.paint(color, "*"), msg, suffix)
+	ts := l.Now().Format("2006-01-02 15:04:05")
+	fmt.Fprintf(l.w, "[%s] [%s] %s %s%s\n", ts, level, l.paint(color, "*"), msg, suffix)
+	if l.file != nil {
+		plain := strings.ReplaceAll(suffix, l.paint(green, "OK"), "OK")
+		fmt.Fprintf(l.file, "[%s] [%s] [%s] * %s%s\n", ts, level, l.tag, msg, plain)
+	}
 }
 
 // Debugf logs only when debug output is enabled.

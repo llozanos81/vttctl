@@ -29,9 +29,13 @@ Set or reset the login for the /admin web interface
 Set or reset the login for the /admin web interface.
 
 Without flags the new password is asked twice on the terminal. --generate
-(or --reset) creates a random one and prints it; --stdin reads it from
-standard input for scripts. The password is stored as a SHA-512 crypt hash
-and applies immediately, without restarting nginx.
+(or --reset) creates a random one and prints only the password on standard
+output, never in the log; with --output-file it is written to a new private
+file instead. --stdin reads it from standard input for scripts, and
+--password-file from a private file that is deleted after reading (used by
+/admin, so the password never appears in a process list). The
+password is stored as a SHA-512 crypt hash and applies immediately, without
+restarting nginx.
 
 ```
 vttctl admin password [flags]
@@ -40,10 +44,12 @@ vttctl admin password [flags]
 Flags:
 
 ```
-      --generate      generate a random password and print it
-      --reset         same as --generate
-      --stdin         read the password from standard input
-      --user string   user name (default "admin")
+      --generate               generate a random password and print it
+      --output-file string     with --generate, write the password to this new private file instead of standard output
+      --password-file string   read the password from this private file and delete it
+      --reset                  same as --generate
+      --stdin                  read the password from standard input
+      --user string            user name (default "admin")
 ```
 
 Examples:
@@ -51,7 +57,16 @@ Examples:
 ```
   vttctl admin password             # type a new password
   vttctl admin password --reset     # forgot it: print a new random one
+  PW=$(vttctl backup password --generate)
   echo "$PW" | vttctl admin password --stdin
+```
+
+## vttctl admin restart
+
+Restart the /admin agent and the login service (FoundryVTT keeps running)
+
+```
+vttctl admin restart
 ```
 
 ## vttctl attach
@@ -121,9 +136,13 @@ Set or reset the login for the /backups page
 Set or reset the login for the /backups page.
 
 Without flags the new password is asked twice on the terminal. --generate
-(or --reset) creates a random one and prints it; --stdin reads it from
-standard input for scripts. The password is stored as a SHA-512 crypt hash
-and applies immediately, without restarting nginx.
+(or --reset) creates a random one and prints only the password on standard
+output, never in the log; with --output-file it is written to a new private
+file instead. --stdin reads it from standard input for scripts, and
+--password-file from a private file that is deleted after reading (used by
+/admin, so the password never appears in a process list). The
+password is stored as a SHA-512 crypt hash and applies immediately, without
+restarting nginx.
 
 ```
 vttctl backup password [flags]
@@ -132,10 +151,12 @@ vttctl backup password [flags]
 Flags:
 
 ```
-      --generate      generate a random password and print it
-      --reset         same as --generate
-      --stdin         read the password from standard input
-      --user string   user name (default "admin")
+      --generate               generate a random password and print it
+      --output-file string     with --generate, write the password to this new private file instead of standard output
+      --password-file string   read the password from this private file and delete it
+      --reset                  same as --generate
+      --stdin                  read the password from standard input
+      --user string            user name (default "admin")
 ```
 
 Examples:
@@ -143,6 +164,7 @@ Examples:
 ```
   vttctl admin password             # type a new password
   vttctl admin password --reset     # forgot it: print a new random one
+  PW=$(vttctl backup password --generate)
   echo "$PW" | vttctl admin password --stdin
 ```
 
@@ -195,6 +217,71 @@ Flags:
       --all   remove every version
 ```
 
+## vttctl cloudflare
+
+Show the Cloudflare address list used by CLOUDFLARE_ONLY
+
+Show whether CLOUDFLARE_ONLY is on and the Cloudflare addresses it allows.
+
+With a DNS record proxied by Cloudflare, Cloudflare serves HTTPS to the
+players and connects to this server. CLOUDFLARE_ONLY=true (set it with
+`vttctl traefik setup --mode cloudflare`) refuses every connection that
+does not come from Cloudflare, this server or a private network, so nobody
+can bypass Cloudflare's protection by connecting to the server directly.
+
+The list lives in ~/.vttctl/cloudflare/ips.txt. Until it is saved, vttctl
+uses the list it was released with.
+
+```
+vttctl cloudflare
+```
+
+## vttctl cloudflare reset
+
+Go back to the address list built into vttctl and apply it
+
+```
+vttctl cloudflare reset
+```
+
+## vttctl cloudflare set
+
+Replace the address list with your own CIDR ranges and apply it
+
+Replace the allowed addresses with the given CIDR ranges (IPv4 at least
+/8, IPv6 at least /16) and apply them. Loopback and private networks are
+always allowed. `vttctl cloudflare update` replaces the list with
+Cloudflare's again.
+
+```
+vttctl cloudflare set CIDR...
+```
+
+Examples:
+
+```
+  vttctl cloudflare set 173.245.48.0/20 103.21.244.0/22 2400:cb00::/32
+```
+
+## vttctl cloudflare update
+
+Download Cloudflare's current address list and apply it
+
+Download Cloudflare's address list from https://api.cloudflare.com/client/v4/ips,
+check it, save it and, if FoundryVTT is running with CLOUDFLARE_ONLY, apply
+it (nginx and the login service are recreated; FoundryVTT keeps running).
+The vttctl service runs it every day (`vttctl service install`).
+
+```
+vttctl cloudflare update [flags]
+```
+
+Flags:
+
+```
+      --if-enabled   do nothing unless CLOUDFLARE_ONLY=true (for timers)
+```
+
 ## vttctl config
 
 Show the .env settings (config set KEY=VALUE changes them)
@@ -226,6 +313,121 @@ Set DEFAULT_VER, the FoundryVTT version `start` runs
 
 ```
 vttctl default [version]
+```
+
+## vttctl dev
+
+Development instance: status, import from production, promote to production
+
+Show the development instance.
+
+The development instance is a second FoundryVTT with its own user data
+(volume foundryvtt_dev_UserData), on NGINX_DEV_PORT over plain HTTP. Use it to
+try modules, systems, world changes or a new FoundryVTT version without
+touching the players' server:
+
+  vttctl dev import             copy production's data into dev
+  vttctl dev version 14.360     run dev on another FoundryVTT version
+  vttctl dev start              then work at http://<host>:NGINX_DEV_PORT
+  vttctl dev diff               what differs from production
+  vttctl dev promote            back up production, then copy dev into it
+
+Check FoundryVTT's license terms before running two instances with the
+same license key.
+
+```
+vttctl dev
+```
+
+## vttctl dev diff
+
+Show the worlds, systems and modules that differ between dev and production
+
+```
+vttctl dev diff
+```
+
+## vttctl dev import
+
+Copy production's user data (or some worlds) into the development instance
+
+Copy production's user data into dev, replacing dev's (or, with --world,
+only those worlds). Production keeps running; --pause freezes it for the
+few seconds of the copy so the worlds' databases are copied consistently.
+
+```
+vttctl dev import [flags]
+```
+
+Flags:
+
+```
+      --packages            with --world, also copy every system and module
+      --pause               pause production during the copy
+      --world stringArray   copy only this world (repeat for several); default: all user data
+```
+
+## vttctl dev promote
+
+Back up production, then replace its user data (or some worlds) with dev's
+
+Move the development instance's data to production:
+
+ 1. back up production (`vttctl restore` of that backup undoes the promotion);
+ 2. stop dev and production, so both are consistent;
+ 3. copy dev's user data over production's (with --world, only those
+    worlds, and with --packages also every system and module);
+ 4. if dev runs a newer FoundryVTT (DEV_VER), make it production's
+    DEFAULT_VER too, unless --keep-version;
+ 5. start production (and dev) again.
+
+```
+vttctl dev promote [flags]
+```
+
+Flags:
+
+```
+      --force               skip the version compatibility check
+      --keep-version        keep production's FoundryVTT version even if dev runs a newer one
+      --no-backup           do not back up production first (no way back)
+      --packages            with --world, also copy every system and module
+      --world stringArray   copy only this world (repeat for several); default: all user data
+```
+
+## vttctl dev start
+
+Start the development instance
+
+```
+vttctl dev start
+```
+
+## vttctl dev stop
+
+Stop the development instance
+
+```
+vttctl dev stop
+```
+
+## vttctl dev version
+
+Run the development instance on another FoundryVTT version (DEV_VER)
+
+Set DEV_VER, build its image if needed and restart dev on it. Use it to
+try a FoundryVTT upgrade on a copy of the worlds first; `vttctl dev promote`
+then moves the data and the version to production. --reset runs dev on
+DEFAULT_VER again.
+
+```
+vttctl dev version [version] [flags]
+```
+
+Flags:
+
+```
+      --reset   run dev on DEFAULT_VER
 ```
 
 ## vttctl diag
@@ -325,6 +527,25 @@ Open the PM2 process monitor in the container
 
 ```
 vttctl monitor
+```
+
+## vttctl refresh
+
+Apply a newly installed vttctl to this install, without stopping FoundryVTT
+
+Apply a newly installed vttctl to this install. install.sh runs it for you
+after an upgrade.
+
+It rewrites the managed files in ~/.vttctl and installs the new binary for
+the login service and the /admin agent. If FoundryVTT is running, it
+recreates nginx, the login service, the ddb proxy and the /admin agent when
+they changed. FoundryVTT itself keeps running: if its container settings
+changed, vttctl says so and they apply at the next `vttctl restart`.
+
+Without a vttctl install (no .env yet) it does nothing.
+
+```
+vttctl refresh
 ```
 
 ## vttctl reload
@@ -449,6 +670,45 @@ Flags:
       --merge   extract over the current files instead of replacing the user data
 ```
 
+## vttctl self-update
+
+Upgrade vttctl itself, the /admin page and the login service
+
+Download a vttctl release from GitHub (the latest by default), check its
+SHA-256 checksum and, if cosign is installed, its signature, then install it
+and apply it like `vttctl refresh`: the /admin agent, the login service
+and nginx are recreated with the new version. FoundryVTT keeps running.
+
+It replaces ~/.vttctl/bin/vttctl (used by /admin, the login service and the
+vttctl service) and the vttctl you ran, if it can write to it. When /admin
+runs the update, the vttctl on the server's PATH is not reachable: it then
+runs the newer ~/.vttctl/bin/vttctl for you and says so, until you update
+it with `vttctl self-update` or install.sh.
+
+VTTCTL_DOWNLOAD_URL points at a mirror with the release files.
+
+```
+vttctl self-update [flags]
+```
+
+Flags:
+
+```
+      --check            only report whether a newer release exists
+      --force            reinstall the same version, or install an older one
+      --no-refresh       install without recreating the services
+      --verify string    signature check with cosign: auto, require or skip (default "auto")
+      --version string   release tag to install, e.g. v1.4.0 (default: the latest)
+```
+
+Examples:
+
+```
+  vttctl self-update --check
+  vttctl self-update
+  vttctl self-update --version v1.4.0
+```
+
 ## vttctl serve
 
 Run the /admin web interface agent (Compose starts it; see WEB_ADMIN)
@@ -470,6 +730,101 @@ Flags:
 
 ```
       --listen string   address to listen on (default ":8080")
+```
+
+## vttctl serve-auth
+
+Check /admin and /backups logins for nginx (Compose starts it)
+
+Check the /admin and /backups logins for nginx. Compose runs this as the
+"auth" service; you do not normally run it by hand. It has no Docker access
+and only reads the htpasswd files.
+
+nginx asks it about every request to /admin and /backups. After 5
+consecutive failed logins from one address, that address is locked out for
+1 minute; each further failure doubles the lockout, up to 1 hour. While
+locked out, every login from that address is refused, even a correct one,
+and nginx answers 429 with Retry-After. A successful login, or 24 hours
+without failures, clears the count. `vttctl restart` clears all lockouts.
+
+Behind a reverse proxy, every client seems to come from the proxy. List
+the proxy's addresses in TRUSTED_PROXIES so the real client address in
+X-Forwarded-For is used instead. With TRAEFIK=managed, vttctl also trusts
+its own Traefik by name (--trusted-proxy-hosts).
+
+```
+vttctl serve-auth [flags]
+```
+
+Flags:
+
+```
+      --dir string                   directory with admin.htpasswd and backups.htpasswd (default <home>/docker/nginx/auth)
+      --listen string                address to listen on (default ":8081")
+      --trusted-proxies string       comma-separated reverse proxy addresses or CIDRs whose X-Forwarded-For is trusted
+      --trusted-proxy-hosts string   comma-separated DNS names of trusted reverse proxies, resolved every 30 seconds
+```
+
+## vttctl service
+
+Show whether vttctl runs as a systemd service
+
+Show the state of the systemd units installed by `vttctl service install`.
+
+Docker access is root access on this server: vttctl reaches the host's
+init system (systemd, or OpenRC on Alpine and Gentoo) through a short-lived
+privileged container (nsenter into PID 1), so this works without sudo,
+from the CLI and from /admin alike.
+
+```
+vttctl service
+```
+
+## vttctl service install
+
+Run FoundryVTT, /admin and everything else as a systemd service
+
+Install systemd units so that the whole stack (FoundryVTT, nginx, the
+login service, /admin, Traefik) starts when the server boots, after Docker,
+and stops cleanly when it shuts down (worlds are saved first):
+
+  vttctl.service             vttctl start / vttctl stop / vttctl refresh (reload)
+  vttctl-cloudflare.timer    daily `vttctl cloudflare update --if-enabled`
+  vttctl-update.timer        weekly `vttctl self-update` (with --auto-update)
+
+The units run ~/.vttctl/bin/vttctl as you, not as root. Manage them with
+systemctl as usual (systemctl status vttctl).
+
+Docker access is root access on this server: vttctl reaches the host's
+init system (systemd, or OpenRC on Alpine and Gentoo) through a short-lived
+privileged container (nsenter into PID 1), so this works without sudo,
+from the CLI and from /admin alike.
+
+```
+vttctl service install [flags]
+```
+
+Flags:
+
+```
+      --auto-update   also upgrade vttctl to the latest release every week
+```
+
+## vttctl service uninstall
+
+Remove the vttctl systemd units (FoundryVTT keeps running)
+
+Disable and remove the systemd units. FoundryVTT and the other containers
+keep running; Docker still restarts them after a reboot (restart policies),
+but nothing stops them cleanly before a shutdown.
+
+Docker access is root access on this server: vttctl reaches the host's
+init system (systemd, or OpenRC on Alpine and Gentoo) through a short-lived
+privileged container (nsenter into PID 1), so this works without sudo,
+from the CLI and from /admin alike.
+
+```
+vttctl service uninstall
 ```
 
 ## vttctl start
@@ -504,6 +859,149 @@ Stop FoundryVTT gracefully
 
 ```
 vttctl stop
+```
+
+## vttctl system
+
+Show the server's uptime, pending reboot and vttctl service
+
+```
+vttctl system
+```
+
+## vttctl system reboot
+
+Reboot the whole Linux server
+
+Reboot the server. FoundryVTT saves its worlds and stops first; players
+are disconnected until the server is back (usually one or two minutes).
+FoundryVTT, nginx and /admin start again with Docker (and the vttctl
+service, if installed).
+
+Docker access is root access on this server: vttctl reaches the host's
+init system (systemd, or OpenRC on Alpine and Gentoo) through a short-lived
+privileged container (nsenter into PID 1), so this works without sudo,
+from the CLI and from /admin alike.
+
+```
+vttctl system reboot
+```
+
+## vttctl traefik
+
+Show how FoundryVTT is published through Traefik (HTTPS)
+
+Show the TRAEFIK mode, the Traefik containers on this host and, for the
+Traefik run by vttctl, its certificate.
+
+TRAEFIK in .env selects how players reach FoundryVTT:
+
+  external  through a Traefik you already run, with Docker labels on nginx
+            (TRAEFIK_NETWORK, TRAEFIK_ENTRYPOINT, TRAEFIK_CERTRESOLVER)
+  managed   through a Traefik run by vttctl on ports 80 and 443, with a
+            Let's Encrypt certificate; HTTP redirects to HTTPS
+  off       only on NGINX_PROD_PORT
+
+`vttctl traefik setup` chooses one for you.
+
+```
+vttctl traefik
+```
+
+## vttctl traefik setup
+
+Publish FoundryVTT over HTTPS through an existing or a new Traefik
+
+Find the Traefik containers on this host and configure vttctl for them.
+
+If one is running, vttctl publishes nginx through it with Docker labels
+(TRAEFIK=external): it joins nginx to Traefik's network and uses its entry
+point and certificate resolver. It also trusts that network in
+TRUSTED_PROXIES so the login lockout sees the real client address.
+
+If none is running, it offers to run one for vttctl (TRAEFIK=managed) on
+ports 80 and 443: HTTP redirects to HTTPS, and the certificate comes from
+Let's Encrypt. This needs a DNS name (HOSTNAME.DOMAIN) that points to this
+server, and ports 80 and 443 reachable from the internet. nginx is then
+published only on 127.0.0.1.
+
+--mode cloudflare is for a DNS record proxied by Cloudflare: Cloudflare
+serves HTTPS to players and connects to nginx over HTTP on NGINX_PROD_PORT
+(--port; Cloudflare proxies 80, 8080, 8880, 2052, 2082, 2086 and 2095, or
+any port with an Origin Rule). There is no Traefik, invitation links use
+https://, and CLOUDFLARE_ONLY=true refuses connections that do not come
+from Cloudflare (or from this server and private networks). With
+--mode managed, --cloudflare does the same in front of vttctl's Traefik
+(set Cloudflare's SSL mode to Full (strict)).
+
+--mode off turns HTTPS off: players use http:// on NGINX_PROD_PORT.
+
+Without a terminal, give --mode and --yes. FoundryVTT is restarted to apply
+the change unless --no-restart.
+
+```
+vttctl traefik setup [flags]
+```
+
+Flags:
+
+```
+      --certresolver string   external: Traefik certificate resolver ("none" for Traefik's default certificate)
+      --cloudflare            managed: accept only connections from Cloudflare (CLOUDFLARE_ONLY)
+      --domain string         public domain (DOMAIN)
+      --email string          managed: contact email for Let's Encrypt (optional)
+      --entrypoint string     external: Traefik entry point
+      --hostname string       public host name (HOSTNAME)
+      --https                 external: the entry point serves HTTPS (default: when it listens on :443)
+      --mode string           external, managed, cloudflare or off (default: ask)
+      --network string        external: Docker network shared with Traefik
+      --no-restart            save the settings without restarting FoundryVTT
+      --port int              cloudflare, off: host port nginx listens on (NGINX_PROD_PORT)
+```
+
+Examples:
+
+```
+  vttctl traefik setup
+  vttctl traefik setup --mode managed --hostname vtt --domain example.com --yes
+  vttctl traefik setup --mode external --network proxy --entrypoint websecure --certresolver le --yes
+  vttctl traefik setup --mode cloudflare --hostname vtt --domain example.com --port 80 --yes
+  vttctl traefik setup --mode off --yes
+```
+
+## vttctl troubleshoot
+
+Check that players can reach FoundryVTT at its public address, layer by layer
+
+Connect to FoundryVTT the way a player does, at HOSTNAME.DOMAIN, and check
+each layer on the way, reporting what it observed:
+
+  containers   app, web, auth (and traefik) are running; logs of those that are not
+  FoundryVTT   nginx reaches FoundryVTT inside Docker
+  nginx        nginx answers on NGINX_PROD_PORT on this server
+  traefik      the Traefik container and its certificate (TRAEFIK=managed)
+  DNS          the name, from this server's resolver and from public DNS,
+               compared with this server's public address (or Cloudflare's)
+  TCP          the public port accepts connections at those addresses
+  HTTPS        the certificate is valid for the name and not about to expire
+  HTTP         the public URL answers with FoundryVTT's status (and what
+               Cloudflare's 52x errors mean, if it is in front)
+  screenshot   with --screenshot, Chromium renders the public page
+
+The report is saved to ~/.vttctl/troubleshoot (the /admin Troubleshoot tab
+shows it, with the screenshot). These checks run from this server: a router
+without NAT loopback can make the TCP check fail although players outside
+connect fine; /admin also checks from your own browser.
+
+```
+vttctl troubleshoot [flags]
+```
+
+Flags:
+
+```
+      --json         print the report as JSON
+      --screenshot   render the public page with Chromium (downloads its image the first time)
 ```
 
 ## vttctl upgrade

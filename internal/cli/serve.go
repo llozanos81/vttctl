@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,10 +15,14 @@ import (
 
 	"github.com/llozanos81/vttctl/internal/agent"
 	"github.com/llozanos81/vttctl/internal/backup"
+	"github.com/llozanos81/vttctl/internal/cloudflare"
 	"github.com/llozanos81/vttctl/internal/config"
 	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/execx"
 	"github.com/llozanos81/vttctl/internal/foundry"
+	"github.com/llozanos81/vttctl/internal/logx"
+	"github.com/llozanos81/vttctl/internal/selfupdate"
+	"github.com/llozanos81/vttctl/internal/traefik"
 )
 
 func (a *App) serveCmd() *cobra.Command {
@@ -35,6 +41,10 @@ The page is only reachable through nginx, behind the /admin login
 (` + "`vttctl admin password`" + `).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// The agent's own messages (log.Printf) go through vttctl's
+			// logger: the container log and ~/.vttctl/logs/vttctl.log.
+			log.SetFlags(0)
+			log.SetOutput(logWriter{a.Log})
 			// The agent shares the Compose backend network with FoundryVTT.
 			if a.StatusURL == "" {
 				a.StatusURL = "http://" + docker.AppService + ":30000/api/status"
@@ -46,6 +56,8 @@ The page is only reachable through nginx, behind the /admin login
 				DevEnabled: a.Cfg.DevEnabled,
 				Version:    a.Version,
 				Jobs:       docker.Jobs{C: a.Docker},
+				Terminals:  docker.Terminals{C: a.Docker},
+				Reports:    a.troubleshootDir(),
 				Overview:   a.overview,
 				Refresh:    func() error { return a.refreshBackups("") },
 			}
@@ -115,6 +127,8 @@ func (a *App) overview(ctx context.Context) (any, error) {
 		"devEnabled":     cfg.DevEnabled,
 		"settings":       cfg.Values(),
 		"settingsKeys":   config.Keys,
+		"settingsHelp":   config.Help,
+		"traefik":        a.traefikView(ctx, cfg),
 	}
 	statusCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -134,6 +148,15 @@ func (a *App) overview(ctx context.Context) (any, error) {
 
 	backups := []backupView{}
 	if files, err := backup.List(a.Paths.Backups()); err == nil {
+		var newest time.Time
+		for _, f := range files {
+			if f.ModTime.After(newest) {
+				newest = f.ModTime
+			}
+		}
+		if !newest.IsZero() {
+			out["lastBackupDays"] = int(a.Now().Sub(newest).Hours() / 24)
+		}
 		for i := len(files) - 1; i >= 0; i-- {
 			f := files[i]
 			v := backupView{Name: f.Name, Version: f.Version, Date: backup.FormatDate(f.Date), Size: f.Size, MD5: f.MD5}
@@ -154,7 +177,79 @@ func (a *App) overview(ctx context.Context) (any, error) {
 	}
 	out["disk"] = disk
 	out["containers"] = a.containers(ctx)
+
+	cf := map[string]any{"enabled": cfg.CloudflareOnly, "local": cloudflare.Local}
+	if l, err := cloudflare.Load(a.Paths.CloudflareIPs()); err == nil {
+		cf["source"], cf["ranges"] = l.Source, l.Strings()
+		if !l.Updated.IsZero() {
+			cf["updated"] = l.Updated
+		}
+	} else {
+		cf["error"] = err.Error()
+	}
+	out["cloudflare"] = cf
+
+	devID, _ := a.Docker.Container(ctx, docker.DevProject, docker.AppService)
+	out["dev"] = map[string]any{
+		"running": devID != "", "version": cfg.DevVersion(), "devVer": cfg.DevVer,
+		"url": fmt.Sprintf("http://%s:%d", cfg.FQDN(), cfg.NginxDevPort), "volume": a.Docker.VolumeExists(ctx, docker.DevVolume),
+	}
+	out["update"] = a.latestRelease(ctx)
 	return out, nil
+}
+
+// latestRelease asks GitHub for the latest vttctl at most every 6 hours.
+func (a *App) latestRelease(ctx context.Context) map[string]any {
+	a.latestMu.Lock()
+	defer a.latestMu.Unlock()
+	if a.latestAt.IsZero() || a.Now().Sub(a.latestAt) > 6*time.Hour {
+		lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		tag, err := selfupdate.Latest(lctx, a.HTTP, a.latestURL(), a.userAgent())
+		cancel()
+		a.latestAt = a.Now()
+		if err == nil {
+			a.latestTag = tag
+		} else if a.latestTag == "" {
+			a.latestAt = a.Now().Add(-5 * time.Hour) // retry in an hour
+		}
+	}
+	return map[string]any{"current": a.Version, "latest": a.latestTag, "available": selfupdate.Newer(a.latestTag, a.Version)}
+}
+
+type traefikInstanceView struct {
+	Name        string               `json:"name"`
+	Image       string               `json:"image"`
+	Networks    []string             `json:"networks"`
+	Entrypoints []traefik.Entrypoint `json:"entrypoints"`
+	Resolvers   []string             `json:"resolvers"`
+	Docker      bool                 `json:"docker"`
+	FromFile    bool                 `json:"fromFile"`
+}
+
+// traefikView is the HTTPS tab's data: the TRAEFIK settings, the Traefik
+// containers on the host and the managed certificate.
+func (a *App) traefikView(ctx context.Context, cfg config.Config) map[string]any {
+	v := map[string]any{
+		"mode": cfg.Traefik, "network": cfg.TraefikNetwork, "entrypoint": cfg.TraefikEntrypoint,
+		"certResolver": cfg.TraefikCertResolver, "email": cfg.ACMEEmail,
+		"hostname": cfg.Hostname, "domain": cfg.Domain, "fqdn": cfg.FQDN(), "publicName": config.PublicName(cfg.FQDN()),
+		"https": cfg.SSLEnabled, "url": cfg.PublicURL(),
+	}
+	instances := []traefikInstanceView{}
+	if found, err := traefik.Detect(ctx, a.Runner, docker.ProdProject); err == nil {
+		for _, f := range found {
+			instances = append(instances, traefikInstanceView{f.Name, f.Image, f.Networks, f.Entrypoints, f.Resolvers, f.DockerProvider, f.FromFile})
+		}
+	} else {
+		v["detectError"] = err.Error()
+	}
+	v["instances"] = instances
+	if cfg.Traefik == config.TraefikManaged {
+		id, _ := a.Docker.Container(ctx, docker.ProdProject, traefik.Service)
+		v["running"] = id != ""
+		v["certificate"] = certificateState(filepath.Join(a.Paths.TraefikACME(), "acme.json"), cfg.FQDN(), a.Now())
+	}
+	return v
 }
 
 func (a *App) containers(ctx context.Context) []containerView {
@@ -184,4 +279,12 @@ func (a *App) containers(ctx context.Context) []containerView {
 		}
 	}
 	return views
+}
+
+// logWriter sends the standard library logger's lines to a logx.Logger.
+type logWriter struct{ l *logx.Logger }
+
+func (w logWriter) Write(p []byte) (int, error) {
+	w.l.Infof("%s", strings.TrimRight(string(p), "\n"))
+	return len(p), nil
 }
