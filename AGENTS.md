@@ -50,7 +50,7 @@ internal/sysinfo/         os-release, support matrix, memory, routes, public IP
 internal/prompt/          confirm/choose/ask; honours --yes and non-TTY stdin
 internal/auth/            login checker for nginx auth_request: htpasswd + failed-login lockout
 internal/traefik/         detect a host Traefik, render the Compose override and managed routes
-internal/agent/           /admin: action catalog, job API, resumable uploads, web terminals, embedded web/admin.html and vendored xterm.js
+internal/agent/           /admin: action catalog, job API, log viewer, resumable uploads, web terminals, embedded web/admin.html and vendored xterm.js
 internal/cloudflare/      Cloudflare address list: built-in default, fetch, load/save, always-allowed local ranges
 internal/selfupdate/      release lookup, download with checksum, cosign verification
 internal/service/         systemd and OpenRC unit rendering
@@ -239,11 +239,51 @@ Go 1.27 is installed at `/usr/local/go`. golangci-lint may not be on
   user-visible change.
 - Document new `.env` keys in `README.md`, `dotenv.example` and
   `internal/config`.
-- Releases: push a `v*` tag. `.github/workflows/release.yml` builds, smoke
+- Releases: follow Gitflow (see "Branches and releases"). The `vX.Y.Z` tag
+  on `main` starts `.github/workflows/release.yml`, which builds, smoke
   tests both architectures and publishes the release.
 
-## Branches
+## Branches and releases (Gitflow)
 
-`main` is the release branch. `develop` is the integration branch.
-Feature branches merge into `develop`. Do not push or force-push without
-the maintainer's explicit request.
+The repository follows [Gitflow](https://nvie.com/posts/a-successful-git-branching-model/).
+
+| Branch | From | Merges into | Purpose |
+|---|---|---|---|
+| `main` | - | - | Released code only. Every commit on it is a release, tagged `vX.Y.Z`. |
+| `develop` | `main` | `release/*` | Integration of finished features. |
+| `feature/<name>` | `develop` | `develop` | One feature or fix. |
+| `release/X.Y.Z` | `develop` | `main` and `develop` | Prepare a release: changelog, version, last fixes only. |
+| `hotfix/X.Y.Z` | `main` | `main` and `develop` | Urgent fix of a released version. |
+
+Rules:
+
+- Never commit directly on `main` or `develop`. Work on a `feature/*`
+  branch and open a pull request into `develop`.
+- Merge with `--no-ff` so each feature, release and hotfix stays visible
+  in the history.
+- Tag only commits on `main`, with an annotated tag `vX.Y.Z` (Semantic
+  Versioning). The release workflow refuses tags that are not on `main`.
+  Never move or delete a published tag; release a new version instead.
+- CI runs on `main`, `develop`, `release/**`, `hotfix/**` and every pull
+  request.
+
+Making release `X.Y.Z`:
+
+1. `git switch -c release/X.Y.Z develop`.
+2. In `CHANGELOG.md`, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD` and
+   add an empty `[Unreleased]` above it. Commit
+   `chore(release): X.Y.Z`. Only fixes are allowed on this branch.
+3. Push it and wait for CI (lint, unit, integration, e2e) to pass.
+4. Merge into `main` with `--no-ff`, then tag that merge commit:
+   `git tag -a vX.Y.Z -m "vttctl X.Y.Z"`.
+5. Merge `main` back into `develop` with `--no-ff`, push `main`, `develop`
+   and the tag, and delete the release branch. The tag starts
+   `.github/workflows/release.yml`, which builds, smoke tests and publishes
+   the binaries.
+
+A hotfix follows the same steps starting from `main`
+(`git switch -c hotfix/X.Y.Z main`).
+
+Agents: do not push, merge into `main` or `develop`, tag, or publish a
+release without the maintainer's explicit request. When asked to release,
+follow the steps above; never tag a feature branch.

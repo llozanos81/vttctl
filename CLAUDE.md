@@ -19,5 +19,9 @@
   - `restore*`
   - `backup --cleanup`
   - `docker volume rm`
+- Branching and releases follow Gitflow as described in `AGENTS.md`
+  ("Branches and releases"): features go into `develop` through pull
+  requests, releases go through `release/X.Y.Z` into `main`, and only
+  commits on `main` are tagged.
 - Commits use the configured GitHub `noreply` email. Do not change
   `user.email`.

@@ -26,6 +26,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: The tag must be on main (Gitflow)
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} is not on main. Release through release/X.Y.Z into main (see AGENTS.md)."
+            exit 1
+          fi
       - name: Test
         run: go test -race ./...
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
