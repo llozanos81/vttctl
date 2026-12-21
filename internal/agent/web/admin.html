@@ -1330,8 +1330,11 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
     clearInterval(lg.timer);
     if ($("lg-follow").checked) { lg.timer = setInterval(function () { if ($("tab-logs").className.indexOf("on") >= 0) { loadLog(); } }, 3000); }
   }
+  // showLogs opens a log in full: filters left from another log would
+  // hide its lines.
   function showLogs(source) {
     showTab("logs");
+    $("lg-level").value = ""; $("lg-q").value = "";
     loadLogSources(source).then(function () { lg.shown = false; loadLog(); });
   }
   ["lg-source", "lg-tail", "lg-level"].forEach(function (id) { $(id).addEventListener("change", function () { lg.shown = false; loadLog(); }); });

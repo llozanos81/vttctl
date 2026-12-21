@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the download itself has no time limit).
 - The `/admin` log viewer reads at most 8 MiB from the end of a file, so a
   log with very long lines cannot exhaust the agent's memory.
+- "FoundryVTT's log" in the Server tab clears the Logs tab's level filter
+  and search, so lines are no longer hidden by a filter set on another log.
 - Downloaded log names contain only letters, digits, `.`, `_` and `-`.
 - `ci.yml` was invalid YAML (an unquoted `Run: make docs`), so GitHub did
   not run CI.

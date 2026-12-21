@@ -41,6 +41,11 @@ http.createServer((req, res) => {
     res.end(JSON.stringify({ active: false, version }));
     return;
   }
+  if (req.url === "/license") {
+    res.setHeader("Content-Type", "text/html");
+    res.end("<!DOCTYPE html><title>Foundry Virtual Tabletop</title><h1>License</h1>");
+    return;
+  }
   res.statusCode = 302; res.setHeader("Location", "/license"); res.end();
 }).listen(30000, () => console.log("fake FoundryVTT " + version + " listening on 30000"));
 `

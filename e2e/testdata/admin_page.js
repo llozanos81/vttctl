@@ -181,7 +181,8 @@ function tarWithWorld(world, size) {
   await until(() => !/\] \[INFO\] \[/.test($("lg-text").textContent), "level filter");
   w.vttctlAdmin.showTab("server");
   $("srv-logs").click();
-  await until(() => $("lg-source").value === "container:foundryvtt_prod:app" && /Foundry/i.test($("lg-text").textContent), "FoundryVTT container log");
+  // Opening a log clears the ERROR filter left from vttctl.log.
+  await until(() => $("lg-source").value === "container:foundryvtt_prod:app" && $("lg-level").value === "" && /Foundry/i.test($("lg-text").textContent), "FoundryVTT container log");
   if (!/source=container%3Afoundryvtt_prod%3Aapp&download=1$/.test($("lg-download").href)) throw new Error("download link " + $("lg-download").href);
   console.log("app log:", $("lg-info").textContent);
   console.log("OK");
