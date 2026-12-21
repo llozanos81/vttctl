@@ -24,6 +24,7 @@ const (
 	downloadLogTail = 100000
 	maxJobLogs      = 50 // saved job logs listed
 	readBlock       = 64 << 10
+	maxTailBytes    = 8 << 20 // most read from a file's end for the page
 )
 
 // LogContainer is a container whose output /admin shows.
@@ -163,7 +164,7 @@ func (s *Server) readLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) downloadLog(w http.ResponseWriter, r *http.Request, src *LogSource) {
-	name := strings.NewReplacer(":", "_", "/", "_").Replace(src.ID) + ".log"
+	name := logFileName(src.ID)
 	if src.path != "" {
 		name = filepath.Base(src.path)
 	}
@@ -187,8 +188,20 @@ func (s *Server) downloadLog(w http.ResponseWriter, r *http.Request, src *LogSou
 	_, _ = io.WriteString(w, text)
 }
 
+// logFileName turns a source ID into a download name made only of
+// letters, digits, '.', '_' and '-', safe inside a quoted header value.
+func logFileName(id string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 128 && (r == '.' || r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
+			return r
+		}
+		return '_'
+	}, id) + ".log"
+}
+
 // tailLines returns the last n lines of a file, reading it backwards in
-// blocks so a large log costs only what is shown. truncated reports that
+// blocks so a large log costs only what is shown, and never more than
+// maxTailBytes (a file may have very long lines). truncated reports that
 // earlier lines exist.
 func tailLines(path string, n int) (lines []string, truncated bool, err error) {
 	f, err := os.Open(path) //nolint:gosec // a path from logSources
@@ -202,8 +215,8 @@ func tailLines(path string, n int) (lines []string, truncated bool, err error) {
 	}
 	end := st.Size()
 	var buf []byte
-	for end > 0 && bytes.Count(buf, []byte{'\n'}) <= n {
-		start := max(end-readBlock, 0)
+	for end > 0 && len(buf) < maxTailBytes && bytes.Count(buf, []byte{'\n'}) <= n {
+		start := max(end-min(readBlock, int64(maxTailBytes-len(buf))), 0)
 		block := make([]byte, end-start)
 		if _, err := f.ReadAt(block, start); err != nil && !errors.Is(err, io.EOF) {
 			return nil, false, err

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/execx"
@@ -436,5 +437,17 @@ func TestOverviewDockerCallsDoNotGrowWithBackups(t *testing.T) {
 	}
 	if one > 8 {
 		t.Errorf("overview runs %d docker commands", one)
+	}
+}
+
+// A server that accepts the connection but never answers must not hang
+// a download or a release lookup forever.
+func TestNewAppHTTPClientHasHeaderTimeout(t *testing.T) {
+	tr, ok := NewApp("test").HTTP.Transport.(*http.Transport)
+	if !ok || tr.ResponseHeaderTimeout <= 0 || tr.ResponseHeaderTimeout > 2*time.Minute {
+		t.Fatalf("transport = %#v", NewApp("test").HTTP.Transport)
+	}
+	if tr.Proxy == nil {
+		t.Error("the proxy settings (HTTPS_PROXY) must still apply")
 	}
 }

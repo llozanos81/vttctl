@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Releases follow Gitflow: `release/X.Y.Z` branches merge into `main`, and
+  the release workflow refuses tags that are not on `main`. CI also runs
+  on `release/**` and `hotfix/**` branches.
+
+### Fixed
+
+- Downloads and API calls no longer wait forever for a server that accepts
+  the connection but never answers (1 minute for the response headers;
+  the download itself has no time limit).
+- The `/admin` log viewer reads at most 8 MiB from the end of a file, so a
+  log with very long lines cannot exhaust the agent's memory.
+- Downloaded log names contain only letters, digits, `.`, `_` and `-`.
+- `ci.yml` was invalid YAML (an unquoted `Run: make docs`), so GitHub did
+  not run CI.
+
 ## [1.0.0] - 2026-12-21
 
 vttctl is rewritten in Go and ships as one static binary per architecture.

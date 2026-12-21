@@ -93,11 +93,21 @@ type App struct {
 	Docker *docker.Client
 }
 
+// newHTTPClient returns the client for downloads and API calls. It has no
+// total time limit (a FoundryVTT release is hundreds of MiB), but a server
+// must start answering within a minute; requests that should be quick add
+// their own context deadline.
+func newHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // the standard library's own type
+	tr.ResponseHeaderTimeout = time.Minute
+	return &http.Client{Transport: tr}
+}
+
 // NewApp returns an App wired to the real system.
 func NewApp(version string) *App {
 	return &App{
 		Runner:      execx.OS{},
-		HTTP:        &http.Client{},
+		HTTP:        newHTTPClient(),
 		Stdin:       os.Stdin,
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,

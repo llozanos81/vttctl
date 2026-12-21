@@ -149,3 +149,34 @@ func TestDownloadLog(t *testing.T) {
 		t.Errorf("download: %d %v %q", resp.StatusCode, resp.Header, body)
 	}
 }
+
+// A file without new lines must not be read whole: the tail stops at
+// maxTailBytes and reports earlier data.
+func TestTailLinesBoundedMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.log")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", maxTailBytes*2)+"\nlast\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines, truncated, err := tailLines(path, 10)
+	if err != nil || !truncated {
+		t.Fatalf("truncated = %v, err = %v", truncated, err)
+	}
+	total := 0
+	for _, l := range lines {
+		total += len(l)
+	}
+	if total > maxTailBytes || lines[len(lines)-1] != "last" {
+		t.Errorf("read %d bytes, last line %q", total, lines[len(lines)-1])
+	}
+}
+
+func TestLogFileName(t *testing.T) {
+	for in, want := range map[string]string{
+		"container:foundryvtt_prod:app": "container_foundryvtt_prod_app.log",
+		"container:p:a\"b\r\nX: y":      "container_p_a_b__X__y.log",
+	} {
+		if got := logFileName(in); got != want {
+			t.Errorf("logFileName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
