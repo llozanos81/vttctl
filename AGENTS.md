@@ -18,16 +18,20 @@ reads this file through `CLAUDE.md`.
 Supported hosts:
 
 - Ubuntu 20.04, 22.04, 24.04 and 26.04
-- Debian 10 to 12
+- Debian 10 to 13
 - CentOS 7
-- Rocky 8 and 9
+- Rocky, AlmaLinux and RHEL 8 to 10; Oracle Linux 8 and 9
+- Amazon Linux 2023, Fedora 41 to 43, openSUSE Leap 15 and 16
+- rolling: openSUSE Tumbleweed, Arch Linux
+- Alpine 3.21 to 3.23 (OpenRC)
 
 On `x86_64` and `aarch64` (`linux/amd64`, `linux/arm64`).
 
 Until 1.0 the tool was a Bash script with a Python helper. Both are gone. The
 history is in [docs/adr/0001-go-rewrite.md](docs/adr/0001-go-rewrite.md) and
-[docs/go-migration-plan.md](docs/go-migration-plan.md). `vttctl.sh` is only a
-shim that runs the installed binary.
+[docs/go-migration-plan.md](docs/go-migration-plan.md). The `vttctl.sh`
+shim and the Python leftovers are removed too; `vttctl migrate` still reads
+old checkouts.
 
 ## Repository map
 
@@ -44,7 +48,13 @@ internal/backup/          create/restore/list backups, metadata.json, index.html
 internal/status/          GET /api/status into the canonical Status struct
 internal/sysinfo/         os-release, support matrix, memory, routes, public IP
 internal/prompt/          confirm/choose/ask; honours --yes and non-TTY stdin
-internal/agent/           /admin: action catalog, job API, resumable uploads, embedded web/admin.html
+internal/auth/            login checker for nginx auth_request: htpasswd + failed-login lockout
+internal/traefik/         detect a host Traefik, render the Compose override and managed routes
+internal/agent/           /admin: action catalog, job API, resumable uploads, web terminals, embedded web/admin.html and vendored xterm.js
+internal/cloudflare/      Cloudflare address list: built-in default, fetch, load/save, always-allowed local ranges
+internal/selfupdate/      release lookup, download with checksum, cosign verification
+internal/service/         systemd and OpenRC unit rendering
+internal/troubleshoot/    layered reachability checks of the public address
 internal/logx/            "[ts] [LEVEL] * msg" log lines
 assets/home/              files synced into ~/.vttctl (Compose, nginx, entrypoint, foundryvtt.json)
 assets/templates/         Dockerfile.tmpl ([[ ]] delimiters), backup_index.html.tmpl
@@ -64,6 +74,18 @@ Runtime layout (never in git), under `~/.vttctl` or `--home`/`VTTCTL_HOME`:
 - `docker/` (Compose files, nginx config, `nginx/auth/*.htpasswd`)
 - `bin/vttctl` (copy run by the `/admin` agent)
 - `backups/uploads/`, `secrets/` (partial uploads, one-shot download URLs)
+- `traefik/dynamic/`, `traefik/acme/` (managed Traefik routes; certificates
+  and the Let's Encrypt account key, mode 0700)
+- `cloudflare/ips.txt` (CLOUDFLARE_ONLY list), `docker/nginx/vttctl/`
+  (generated nginx includes), `troubleshoot/` (last report and screenshot),
+  `bin/vttctl.version`, `systemd/` (copies of installed units)
+- `logs/vttctl.log` (every log line, tagged with the command; rotated at
+  10 MiB) and `logs/jobs/<id>.log` (output of pruned `/admin` jobs)
+
+Every file vttctl downloads or generates goes under the home (temporary
+files included: create them in the target directory, not in `/tmp`). The
+only exceptions are the binary on `PATH`, units in `/etc`, and Docker
+objects.
 
 ## Compatibility contract
 
@@ -74,7 +96,10 @@ version and a migration.
   - `NGINX_PROD_PORT`, `NGINX_DEV_PORT`, `PUBLIC_PROD_PORT`
   - `SSL_ENABLED`, `HOSTNAME`, `DOMAIN`
   - `DEFAULT_VER`, `TIMEZONE`, `DEV_ENABLED`
-  - `FOUNDRY_UID`, `FOUNDRY_GID`, `WEB_ADMIN`
+  - `FOUNDRY_UID`, `FOUNDRY_GID`, `WEB_ADMIN`, `TRUSTED_PROXIES`
+  - `TRAEFIK`, `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINT`,
+    `TRAEFIK_CERTRESOLVER`, `ACME_EMAIL`, `ACME_CA_SERVER`
+  - `CLOUDFLARE_ONLY`, `DEV_VER`
   - `HOSTNAME` is read only from `.env`, never from the process
     environment.
 - **Docker names:**
@@ -82,11 +107,20 @@ version and a migration.
   - compose projects `foundryvtt_prod` and `foundryvtt_dev`
   - external volumes `foundryvtt_UserData` and `foundryvtt_dev_UserData`
   - external network `frontend`
-  - services `app`, `web`, `ddb`, `agent` (Compose profile `agent`)
+  - services `app`, `web`, `ddb`, `auth`, `agent` (Compose profile `agent`),
+    `traefik` (Compose profile `traefik`, only with `TRAEFIK=managed`)
+  - the production project also loads `docker/docker-compose.traefik.yml`,
+    generated from the `TRAEFIK*` keys
   - admin job containers `vttctl-job-<id>`, labelled `io.vttctl.job`
+  - web terminal containers `vttctl-term-<id>`, labelled `io.vttctl.terminal`
+  - host helper containers labelled `io.vttctl.host` (privileged,
+    `nsenter -t 1`, `--network none`, removed after each command)
+  - host files: `/etc/systemd/system/vttctl*.{service,timer}`, or
+    `/etc/init.d/vttctl` and `/etc/periodic/{daily,weekly}/vttctl-*` (OpenRC)
 - **Container contract:** the app container receives `VARS`, a base64 string
-  of `FQDN=…\nPROXY_PORT=<PUBLIC_PROD_PORT>\nUPNP=false\n`, which
-  `assets/home/FoundryVTT/docker-entrypoint.sh` decodes.
+  of `FQDN=…\nPROXY_PORT=<PUBLIC_PROD_PORT>\nUPNP=false\nPROXY_SSL=<SSL_ENABLED>\n`,
+  which `assets/home/FoundryVTT/docker-entrypoint.sh` decodes. Entrypoints
+  baked into older images ignore `PROXY_SSL`.
 - **File names:**
   - `downloads/FoundryVTT[-Node|-Linux]-<version>.zip`
   - `FoundryVTT/<version>/`
@@ -96,10 +130,16 @@ version and a migration.
 - **`status --json`:** one compact object with these fields, in this order:
   `running`, `http`, `active`, `version`, `world`, `system`,
   `systemVersion`, `timestamp` (RFC 3339 UTC).
+- **Supported hosts:** see `internal/sysinfo` (Ubuntu, Debian, CentOS 7,
+  Rocky/Alma/RHEL 8–10, Oracle 8–9, Amazon Linux 2023, Fedora, openSUSE,
+  Arch, Alpine). Host management must work with systemd and OpenRC.
 - **CLI:** the command names in `docs/commands.md`. Exit code 0 on success,
-  1 on failure.
-- **Release assets:** `vttctl_linux_amd64`, `vttctl_linux_arm64` and
-  `checksums.txt`. `install.sh` depends on these names.
+  1 on failure. `install.sh` runs `vttctl refresh` after upgrading an
+  existing install; it must stay safe to run any time and must not
+  restart the `app` service.
+- **Release assets:** `vttctl_linux_amd64`, `vttctl_linux_arm64`,
+  `checksums.txt` and its Sigstore bundle `checksums.txt.sigstore.json`.
+  `install.sh` depends on these names.
 
 ## Commands
 
@@ -129,11 +169,40 @@ Go 1.27 is installed at `/usr/local/go`. golangci-lint may not be on
   test: `foundryvtt_UserData`, existing `foundryvtt:*` images, the
   `frontend` network, or other projects' containers. Integration tests must
   use their own volumes (`vttctl-it-*`) and remove them.
+- Never stop, restart or reconfigure a Traefik that vttctl did not start.
+  `vttctl traefik setup` only reads it (`docker ps`, `docker inspect`) and
+  attaches nginx to its network after the user confirms. Tests run their
+  own Traefik inside Docker-in-Docker and never contact Let's Encrypt
+  production: set `ACME_CA_SERVER` to an unreachable or staging URL.
+- The managed Traefik has no Docker socket (file provider), a read-only
+  root file system and no capabilities. Keep it that way: it faces the
+  internet.
 - For end-to-end experiments, use `--home <tmpdir>` and fake release zips.
   Do not run `vttctl start` against the host's real project.
 - FoundryVTT download URLs are timed and personal. Never commit, print or
   log them. `download` logs only the host name; `/admin` passes them to
   jobs with `--url-file`, never in argv.
+- `/admin` and `/backups` logins go through the `auth` service
+  (`internal/auth`, nginx `auth_request`): 5 failures lock the client
+  address out, 1 minute doubling to 1 hour, refusing even correct
+  passwords. Keep that ordering (lockout checked before the password) and
+  never log passwords. Generated passwords go to stdout, a terminal, or a
+  0600 file, never to the log or job logs.
+- Pin dependencies: Actions by commit SHA, images by digest (Compose files
+  and `internal/docker` must match; a test checks it, also for
+  `traefik.Image` and `troubleshoot.ScreenshotImage`, which Dependabot cannot see), pm2 by version.
+- Host commands (`service`, `system reboot`) run only through
+  `docker.HostRun`: a privileged busybox with `nsenter -t 1` and an argv,
+  never a shell string. Tests use `execx.Fake`, or Docker-in-Docker, where
+  PID 1 is the daemon's init. Never run `service install` or `system
+  reboot` against the real host in a test.
+- Web terminals run only the catalog's `Terminal` actions (fixed argv), at
+  most 2 at a time, with idle and total time limits. Never add a free shell
+  on the host. Vendored front-end files (`internal/agent/web/vendor`) are
+  checked against their npm integrity hashes; record new ones in its
+  README.
+- The troubleshoot screenshot image (`troubleshoot.ScreenshotImage`) is
+  pinned by digest like the others.
 - `/admin` is root-equivalent (the agent controls Docker). Every action
   is in the fixed catalog in `internal/agent/actions.go` with validated
   parameters. Never add free-form arguments or shell strings, and keep the

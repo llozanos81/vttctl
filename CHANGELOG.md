@@ -13,9 +13,95 @@ existing install, run `vttctl migrate --from <old checkout>`.
 
 ### Added
 
+- Every vttctl command, `/admin` job and the agent append their log lines to
+  `~/.vttctl/logs/vttctl.log`, tagged with the command (rotated at
+  10 MiB). The output of finished `/admin` jobs is saved in
+  `~/.vttctl/logs/jobs/<id>.log` before their container is removed, and
+  `/admin` still shows it. `install.sh` stages its download in
+  `~/.vttctl/downloads` instead of `/tmp`.
+
+- Web terminal in `/admin`: `attach`, `monitor`, `logs -f` and `wizard`
+  run in xterm.js (vendored, served from the binary) inside a dedicated
+  container per session. Output streams as server-sent events that resume
+  after a reconnect; at most 2 sessions, closed after 15 idle minutes or
+  4 hours.
+- Cloudflare mode: `vttctl traefik setup --mode cloudflare` publishes plain
+  HTTP for Cloudflare's proxy and sets the new `CLOUDFLARE_ONLY` key, so
+  nginx (or the managed Traefik, `--mode managed --cloudflare`) refuses
+  addresses outside Cloudflare's ranges and takes the player address from
+  `CF-Connecting-IP`. `vttctl cloudflare [update|set|reset]` manages the
+  list (`~/.vttctl/cloudflare/ips.txt`); `/admin` edits it in Settings.
+- "Disable HTTPS" in `/admin` and `traefik setup --mode off [--https]`.
+- `vttctl self-update [--check] [--version] [--verify]`: downloads a release
+  for this architecture, checks its checksum (and signature with cosign),
+  installs it and applies it like `refresh`. `/admin` can run it, and shows
+  when a newer release exists. A vttctl on `PATH` older than
+  `~/.vttctl/bin/vttctl` runs the newer one.
+- `vttctl service install [--auto-update]` / `uninstall`: systemd units or
+  an OpenRC script that start everything at boot and stop it cleanly at
+  shutdown, plus a daily Cloudflare list refresh and an optional weekly
+  self-update. `vttctl system` and `vttctl system reboot` (worlds saved
+  first) and `vttctl admin restart`; all available in `/admin`.
+- Development workflow: `vttctl dev [start|stop|diff|version|import|promote]`
+  and a Dev tab in `/admin`. `DEV_VER` runs dev on another FoundryVTT
+  version; `import` copies production (all data or chosen worlds, optionally
+  pausing production); `promote` backs up production, copies dev's data and
+  moves production to dev's version.
+- `vttctl troubleshoot [--screenshot] [--json]` and a Troubleshoot tab:
+  checks containers, FoundryVTT, nginx, Traefik, DNS (local and public),
+  TCP, the certificate, the HTTP answer and the redirect at the public name,
+  with hints for each failure and a headless-Chromium screenshot. `/admin`
+  also tests the address from the user's browser.
+- Supported hosts: Debian 13, AlmaLinux, RHEL and Rocky 10, Oracle Linux,
+  Amazon Linux 2023, Fedora, openSUSE, Arch Linux and Alpine (OpenRC).
+
 - Single static `vttctl` binary for `linux/amd64` and `linux/arm64`, built
   and published with `checksums.txt` by GitHub Actions on every `v*` tag.
-- `install.sh` one-line installer that verifies the SHA-256 checksum.
+- `install.sh` one-line installer that verifies the SHA-256 checksum and,
+  when cosign is installed, the Sigstore signature of `checksums.txt`
+  (`VTTCTL_VERIFY=auto|require|skip`). Releases publish
+  `checksums.txt.sigstore.json` and build provenance attestations.
+- HTTPS through Traefik. `vttctl traefik setup` (offered by `validate` on
+  a new install) finds a Traefik already running on the server and
+  publishes FoundryVTT through it (`TRAEFIK=external`: its network, entry
+  point and certificate resolver, read from its arguments). Without one,
+  it offers to run a Traefik for vttctl on ports 80 and 443
+  (`TRAEFIK=managed`): HTTP redirects to HTTPS with a Let's Encrypt
+  certificate and HSTS, nginx is then published only on 127.0.0.1, and the
+  Traefik has no Docker socket, a read-only file system and no
+  capabilities. `vttctl traefik` shows the mode and the certificate. New
+  `.env` keys: `TRAEFIK`, `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINT`,
+  `TRAEFIK_CERTRESOLVER`, `ACME_EMAIL`, `ACME_CA_SERVER`.
+- `vttctl refresh` applies a newly installed vttctl to a running install
+  without stopping FoundryVTT: it rewrites the managed files and recreates
+  nginx, the login service, the ddb proxy and the `/admin` agent when they
+  changed. Running `install.sh` again on an existing install upgrades
+  vttctl and runs it (`VTTCTL_REFRESH=skip` turns this off).
+  `VTTCTL_DOWNLOAD_URL` points `install.sh` at a mirror.
+- Failed-login lockout for `/admin` and `/backups`: a new `auth` Compose
+  service (`vttctl serve-auth`, read-only, no Docker access) checks logins
+  for nginx. After 5 failures an address is locked out for 1 minute,
+  doubling up to 1 hour, and every login from it is refused meanwhile
+  (429 with `Retry-After`). `TRUSTED_PROXIES` names reverse proxies whose
+  `X-Forwarded-For` identifies the client.
+- Security headers on `/backups` and `/admin` (CSP, `X-Frame-Options`,
+  `nosniff`, `Referrer-Policy`, `Permissions-Policy`); nginx no longer
+  sends its version or FoundryVTT's `X-Powered-By`.
+- Redesigned `/admin` that runs every vttctl command that does not need a
+  terminal. It has these tabs: Dashboard (with health alerts), Server,
+  Releases, Backups, HTTPS, Settings, Jobs and All commands.
+  - A dialog shows the exact command before it runs
+    (`POST /admin/api/preview`); dangerous actions need the target typed.
+  - New web actions: `backup inspect`, `traefik`, `traefik setup`,
+    `version`, `restore --merge/--force`, `upgrade --force`, and setting
+    the `/admin` and `/backups` passwords (15 or more characters).
+  - Settings are grouped, with help for every key.
+  - It has light and dark themes.
+- `admin password --password-file` and `backup password --password-file`
+  read a password from a file and delete it, so a password never appears
+  in a command line. The CLI rejects passwords shorter than 8 characters.
+- `password --output-file` writes a generated password to a new private
+  file.
 - Ubuntu 26.04 support.
 - Backups record the FoundryVTT version and each world's version in a
   `vttctl-backup.json` manifest (first archive entry and `<file>.json`).
@@ -64,6 +150,29 @@ existing install, run `vttctl migrate --from <old checkout>`.
 
 ### Changed
 
+- The Traefik labels moved from `docker-compose.yml` to the generated
+  `docker-compose.traefik.yml`. The defaults keep the old behaviour (network
+  `frontend`, entry point `web`); the router is now named `vttctl`.
+- `DOMAIN` is validated (letters, digits, `-`, `_` and `.`).
+- The services that run the vttctl binary or read the nginx config carry
+  its SHA-256 as a label, so `docker compose up` recreates them after an
+  upgrade. Before, the login service and the `/admin` agent kept running
+  the old binary, and nginx kept its old config when `validate` had
+  already rewritten it.
+- Generated passwords are never written to logs: `password --generate`
+  prints only the password on stdout; the first login created without a
+  terminal is saved to `~/.vttctl/secrets/<login>-password.txt` (0600); the
+  `/admin` "New /backups password" job shows it once in the page instead of
+  the job log.
+- The `htpasswd` files are private (0600); only the `auth` service reads
+  them.
+- Container images are pinned by digest (`nginx:1.30.9-alpine`,
+  `docker:29.10.2-cli`, `busybox:1.37.0`, `ddb-proxy:0.0.28`), pm2 by
+  version (6.0.14 for FoundryVTT 9-10, 7.1.4 otherwise, installed with
+  `--ignore-scripts`), and GitHub Actions by commit SHA. The unused global
+  `uuid@latest` is no longer installed. Dependabot proposes updates.
+- The release workflow publishes from a separate job that alone has write
+  and OIDC permissions.
 - Every command is reimplemented in Go. The tool now needs only Docker with
   the Compose v2 plugin. Python, Jinja2, jq, unzip, bash and the Compose v1
   binary are no longer needed.
@@ -77,10 +186,20 @@ existing install, run `vttctl migrate --from <old checkout>`.
   on `validate`, `build` and `start`.
 - The default `NGINX_PROD_PORT` is 30000 everywhere.
 - `.env` may contain comments and quoted values.
-- `vttctl.sh` is now a shim that runs the installed binary.
+- The `vttctl.sh` script, its shim and the unused Python port (virtual
+  environment, pytest files, PRD) are removed. Install the binary with
+  `install.sh`; `vttctl migrate --from <old checkout>` moves old data.
 
 ### Fixed
 
+- Restoring an archive whose directories lack the execute bit (made on
+  another system or tool) no longer leaves FoundryVTT unable to start with
+  `EACCES`: restores now give the owner read, write and traverse
+  permissions (`chmod -R u+rwX`) after setting the owner.
+- `SSL_ENABLED=true` now sets FoundryVTT's `proxySSL`, so invitation links
+  use `https://` (rebuild older images once to get it).
+- nginx forwards the scheme the client used (`X-Forwarded-Proto` from
+  Traefik) instead of always `http`.
 - A restore extracted over the current data, so restoring an older backup
   mixed two versions' LevelDB files and kept worlds created after the
   backup. It now replaces the user data and puts the previous data back on

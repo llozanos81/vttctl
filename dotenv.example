@@ -6,8 +6,9 @@
 HOSTNAME=vtt
 DOMAIN=localhost
 
-# Set to true when HTTPS is terminated in front of nginx (another proxy or
-# load balancer). Public URLs then use https.
+# Set to true when HTTPS is terminated in front of nginx (Traefik, another
+# proxy or a load balancer). Public URLs and FoundryVTT's invitation links
+# then use https.
 SSL_ENABLED=false
 
 # Host port nginx listens on.
@@ -24,6 +25,9 @@ DEFAULT_VER=
 
 # Start a second, development instance with its own data volume.
 DEV_ENABLED=false
+# FoundryVTT version of the development instance (empty: DEFAULT_VER). Set
+# it with `vttctl dev version <version>` to try an upgrade in dev first.
+DEV_VER=
 
 # Timezone baked into the image (tz database name).
 TIMEZONE=UTC
@@ -36,3 +40,33 @@ FOUNDRY_GID=3000
 # Web interface at /admin (runs vttctl actions, uploads and restores
 # backups). Its login is separate from /backups: `vttctl admin password`.
 WEB_ADMIN=true
+
+# Reverse proxies in front of vttctl (comma-separated IPs or CIDRs). The
+# failed-login lockout on /admin and /backups then uses the client address
+# from their X-Forwarded-For instead of the proxy's. Empty: no proxy.
+TRUSTED_PROXIES=
+
+# How players reach FoundryVTT through Traefik. `vttctl traefik setup`
+# sets these for you.
+#   external  through a Traefik you already run (Docker labels on nginx)
+#   managed   through a Traefik run by vttctl on ports 80 and 443 with a
+#             Let's Encrypt certificate (needs SSL_ENABLED=true,
+#             PUBLIC_PROD_PORT=443 and a public HOSTNAME.DOMAIN)
+#   off       only on NGINX_PROD_PORT
+TRAEFIK=external
+# external: Docker network shared with your Traefik, its entry point, and
+# its certificate resolver (empty: Traefik's default certificate).
+TRAEFIK_NETWORK=frontend
+TRAEFIK_ENTRYPOINT=web
+TRAEFIK_CERTRESOLVER=
+# managed: optional contact email for Let's Encrypt, and the ACME server
+# (empty: Let's Encrypt production; for tests use
+# https://acme-staging-v02.api.letsencrypt.org/directory).
+ACME_EMAIL=
+ACME_CA_SERVER=
+
+# Accept connections only from Cloudflare's proxies (plus loopback and
+# private networks), and take the player's address from CF-Connecting-IP.
+# `vttctl traefik setup --mode cloudflare` sets it; the address list is in
+# cloudflare/ips.txt (`vttctl cloudflare update`).
+CLOUDFLARE_ONLY=false

@@ -2,15 +2,17 @@
 
 ## Planned
 
-- Integrate with Traefik
-- Built-in HTTPS (Let's Encrypt), probably through Traefik
-- Add support for Amazon Linux 2023
+- Install-and-run tests on every supported distribution in CI (install.sh, `vttctl validate`, `service install` on systemd and OpenRC)
+
 - Replace the docker CLI wrapper with the Docker Engine API if the CLI
   becomes a limitation
 - Download releases with a foundryvtt.com account token instead of a timed URL
 
 ## Done
 
+- Web terminal, troubleshooting with a screenshot, Cloudflare-only mode, self-update, systemd/OpenRC service, server reboot and dev import/promote in `/admin`
+- Support for Debian 13, Alma/RHEL/Rocky 10, Oracle Linux, Amazon Linux 2023, Fedora, openSUSE, Arch Linux and Alpine
+- Traefik integration: use the server's Traefik, or run one with Let's Encrypt HTTPS (1.0)
 - Single Go binary for amd64 and arm64, with GitHub releases and `install.sh` (1.0)
 - Shell autocompletion: bash, zsh, fish (1.0)
 - Basic auth on /backups (1.0)
