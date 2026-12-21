@@ -31,7 +31,8 @@ jobs:
       - name: Integration tests (Docker, throwaway volumes)
         run: go test -tags integration ./internal/backup
       - name: Command reference is up to date
-        run: go run ./cmd/vttctl docs | diff -u docs/commands.md - || (echo "Run: make docs"; exit 1)
+        run: |
+          go run ./cmd/vttctl docs | diff -u docs/commands.md - || { echo "Run: make docs"; exit 1; }
 
   lint:
     runs-on: ubuntu-latest
