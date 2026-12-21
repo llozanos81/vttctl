@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
 vttctl is rewritten in Go and ships as one static binary per architecture.
 The `.env` keys, Docker names and backup file names are unchanged. To move an
 existing install, run `vttctl migrate --from <old checkout>`.
