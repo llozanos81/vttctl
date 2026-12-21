@@ -96,7 +96,7 @@ action is a job container `vttctl-job-<id>` that runs `~/.vttctl/bin/vttctl
 | Page tab | CLI equivalent |
 |---|---|
 | Dashboard | `info`, `status --json`; health hints (not running, backup age, disk, HTTPS, certificate, Cloudflare list age, vttctl update) |
-| Server | `start`, `restart`, `reload`, `stop`, `logs --tail N`, `info`, `status`, `diag`, `web`, `validate`, `version`, `clean`, `clean --all`, `self-update [--check]`, `admin restart`, `service [install|uninstall]`, `system`, `system reboot` |
+| Server | `start`, `restart`, `reload`, `stop`, `info`, `status`, `diag`, `web`, `validate`, `version`, `clean`, `clean --all`, `self-update [--check]`, `admin restart`, `service [install|uninstall]`, `system`, `system reboot` |
 | Dev | `dev`, `dev start/stop/diff`, `dev version`, `dev import`, `dev promote` |
 | Releases | `download` (URL passed with `--url-file`), `extract`, `build [--force]`, `default`, `upgrade [--force]`, `cleanup <ver>`, `cleanup --all` |
 | Backups | `backup [--stop]`, `backup inspect`, `restore --to --backup-first --merge --force`, `restoredev`, `backup --cleanup <file>`, resumable upload (tens of GiB), `backup password` (chosen or generated) |
@@ -104,6 +104,7 @@ action is a job container `vttctl-job-<id>` that runs `~/.vttctl/bin/vttctl
 | Settings | `config set KEY=VALUE…` (grouped, with help), `restart`, `admin password`, `cloudflare set/update/reset` |
 | Troubleshoot | `troubleshoot --screenshot` (report and screenshot from `~/.vttctl/troubleshoot`), plus a check from the user's browser |
 | Terminal | `attach`, `monitor`, `logs -f`, `wizard` in xterm.js (container `vttctl-term-<id>`; max 2, 15 min idle, 4 h total) |
+| Logs | `logs/vttctl.log` (+ `.1`), `docker logs` of the `foundryvtt_prod`/`foundryvtt_dev` containers, saved `logs/jobs/<id>.log`; tail, level filter, search, follow, download (`GET /admin/api/logs`, `GET /admin/api/log?source=&tail=&level=&q=&download=1`) |
 | Jobs | job logs (`docker logs vttctl-job-<id>`) |
 | All commands | every catalog action with all its options |
 

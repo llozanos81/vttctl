@@ -18,7 +18,7 @@ import (
 func (a *App) cloudflareCmd() *cobra.Command {
 	cmd := withEnv(&cobra.Command{
 		Use:     "cloudflare",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Show the Cloudflare address list used by CLOUDFLARE_ONLY",
 		Long: `Show whether CLOUDFLARE_ONLY is on and the Cloudflare addresses it allows.
 

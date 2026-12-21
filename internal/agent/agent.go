@@ -64,6 +64,10 @@ type Server struct {
 	// Terminals runs the catalog's interactive commands; nil disables the
 	// terminal.
 	Terminals TerminalBackend
+	// LogDir is ~/.vttctl/logs (vttctl.log and jobs/); ContainerLogs reads
+	// the Compose containers' output. Either may be empty/nil.
+	LogDir        string
+	ContainerLogs ContainerLogger
 	// Reports is the directory with `vttctl troubleshoot`'s report.json
 	// and screenshot.png.
 	Reports string
@@ -108,6 +112,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/terminals/{id}/input", s.inputTerminal)
 	mux.HandleFunc("POST /admin/api/terminals/{id}/resize", s.resizeTerminal)
 	mux.HandleFunc("DELETE /admin/api/terminals/{id}", s.closeTerminal)
+	mux.HandleFunc("GET /admin/api/logs", s.listLogs)
+	mux.HandleFunc("GET /admin/api/log", s.readLog)
 	mux.HandleFunc("GET /admin/api/overview", s.overview)
 	mux.HandleFunc("GET /admin/api/actions", s.actions)
 	mux.HandleFunc("GET /admin/api/jobs", s.listJobs)

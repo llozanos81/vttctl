@@ -22,7 +22,7 @@ func (a *App) backupCmd() *cobra.Command {
 	var cleanup, stop bool
 	cmd := withEnv(&cobra.Command{
 		Use:     "backup",
-		GroupID: "data",
+		GroupID: groupData,
 		Short:   "Back up the user data volume (--cleanup to delete old backups)",
 		Long: `Archive the FoundryVTT user data volume into
 ~/.vttctl/backups/FoundryVTT/foundry_userdata_<version>-<YYYYMMDD>.tar and

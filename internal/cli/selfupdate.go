@@ -33,7 +33,7 @@ func (a *App) selfUpdateCmd() *cobra.Command {
 	var o selfUpdateOpts
 	cmd := &cobra.Command{
 		Use:     "self-update",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Upgrade vttctl itself, the /admin page and the login service",
 		Long: `Download a vttctl release from GitHub (the latest by default), check its
 SHA-256 checksum and, if cosign is installed, its signature, then install it

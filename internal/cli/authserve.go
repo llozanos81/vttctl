@@ -21,7 +21,7 @@ func (a *App) serveAuthCmd() *cobra.Command {
 	var listen, dir, trusted, trustedHosts string
 	cmd := &cobra.Command{
 		Use:     "serve-auth",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Check /admin and /backups logins for nginx (Compose starts it)",
 		Long: `Check the /admin and /backups logins for nginx. Compose runs this as the
 "auth" service; you do not normally run it by hand. It has no Docker access

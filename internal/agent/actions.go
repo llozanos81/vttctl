@@ -383,114 +383,138 @@ var (
 	emailRe     = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
 )
 
-// check validates params against the action's declared inputs.
+// check validates params against the action's declared inputs and
+// replaces each value with its normalised form.
 func (a Action) check(p map[string]string, backupsDir string) error {
 	if len(a.Params) == 1 && a.Params[0].Kind == KindSettings {
 		return checkSettings(p)
 	}
-	allowed := map[string]Param{}
+	allowed := map[string]bool{}
 	for _, d := range a.Params {
-		allowed[d.Name] = d
+		allowed[d.Name] = true
 	}
 	for k := range p {
-		if _, ok := allowed[k]; !ok {
+		if !allowed[k] {
 			return fmt.Errorf("%s: unexpected parameter %q", a.ID, k)
 		}
 	}
-	// Passwords are not trimmed: spaces are allowed in passphrases.
-	pwRaw := map[string]string{}
 	for _, d := range a.Params {
+		raw := p[d.Name]
+		v := strings.TrimSpace(raw)
 		if d.Kind == KindPassword {
-			pwRaw[d.Name] = p[d.Name]
+			v = raw // passphrases may have spaces at either end
 		}
-	}
-	for _, d := range a.Params {
-		v := strings.TrimSpace(p[d.Name])
-		p[d.Name] = v
-		if v == "" {
+		if strings.TrimSpace(v) == "" {
 			if d.Required {
 				return fmt.Errorf("%s is required", d.Label)
 			}
+			p[d.Name] = ""
 			continue
 		}
-		switch d.Kind {
-		case KindVersion:
-			if !versionRe.MatchString(v) {
-				return fmt.Errorf("%s: %q must look like 13.351", d.Label, v)
-			}
-		case KindBackup:
-			if err := ValidName(v); err != nil {
+		if validate, ok := validators[d.Kind]; ok {
+			var err error
+			if v, err = validate(d, v, backupsDir); err != nil {
 				return err
 			}
-			if _, err := os.Stat(filepath.Join(backupsDir, v)); err != nil { //nolint:gosec // ValidName-checked base name
-				return fmt.Errorf("backup %s not found", v)
-			}
-		case KindURL:
-			u, err := url.Parse(v)
-			if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(v, " \t\r\n") || len(v) > 4096 {
-				return errors.New("the download URL must be an https:// timed URL")
-			}
-		case KindBool:
-			if v != "true" && v != "false" {
-				return fmt.Errorf("%s must be true or false", d.Label)
-			}
-		case KindInt:
-			if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 100000 {
-				return fmt.Errorf("%s must be a number between 1 and 100000", d.Label)
-			}
-		case KindChoice:
-			if !slices.Contains(d.Options, v) {
-				return fmt.Errorf("%s must be one of %s", d.Label, strings.Join(d.Options, ", "))
-			}
-		case KindName:
-			if !nameParamRe.MatchString(v) {
-				return fmt.Errorf("%s: %q may only contain letters, digits, '.', '_' and '-'", d.Label, v)
-			}
-		case KindPort:
-			if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 65535 {
-				return fmt.Errorf("%s must be a port between 1 and 65535", d.Label)
-			}
-		case KindTag:
-			if !tagRe.MatchString(v) {
-				return fmt.Errorf("%s: %q must look like v1.4.0", d.Label, v)
-			}
-		case KindCIDRs:
-			ranges, err := cloudflare.Parse(v)
-			if err != nil {
-				return fmt.Errorf("%s: %w", d.Label, err)
-			}
-			list := make([]string, len(ranges))
-			for i, r := range ranges {
-				list[i] = r.String()
-			}
-			p[d.Name] = strings.Join(list, " ")
-		case KindWorlds:
-			ids := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' })
-			if len(ids) > 50 {
-				return fmt.Errorf("%s: at most 50 worlds", d.Label)
-			}
-			for _, id := range ids {
-				if !backup.WorldIDRe.MatchString(id) {
-					return fmt.Errorf("%s: %q is not a world ID", d.Label, id)
-				}
-			}
-			p[d.Name] = strings.Join(ids, " ")
-		case KindEmail:
-			if !emailRe.MatchString(v) {
-				return fmt.Errorf("%s: %q is not an email address", d.Label, v)
-			}
-		case KindPassword:
-			raw := pwRaw[d.Name]
-			if n := len([]rune(raw)); n < MinWebPassword || n > 128 {
-				return fmt.Errorf("%s must have %d to 128 characters", d.Label, MinWebPassword)
-			}
-			if strings.ContainsAny(raw, "\r\n\x00") {
-				return fmt.Errorf("%s must be on one line", d.Label)
-			}
-			p[d.Name] = raw
 		}
+		p[d.Name] = v
 	}
 	return nil
+}
+
+// validator checks one non-empty parameter value and returns its
+// normalised form.
+type validator func(d Param, v, backupsDir string) (string, error)
+
+// validators holds the check for each parameter kind. A kind without an
+// entry is accepted as typed (trimmed).
+var validators = map[string]validator{
+	KindVersion: matching(versionRe, "%s: %q must look like 13.351"),
+	KindName:    matching(nameParamRe, "%s: %q may only contain letters, digits, '.', '_' and '-'"),
+	KindTag:     matching(tagRe, "%s: %q must look like v1.4.0"),
+	KindEmail:   matching(emailRe, "%s: %q is not an email address"),
+	KindInt:     intRange(1, 100000, "%s must be a number between 1 and 100000"),
+	KindPort:    intRange(1, 65535, "%s must be a port between 1 and 65535"),
+	KindBackup: func(_ Param, v, dir string) (string, error) {
+		if err := ValidName(v); err != nil {
+			return "", err
+		}
+		if _, err := os.Stat(filepath.Join(dir, v)); err != nil { //nolint:gosec // ValidName-checked base name
+			return "", fmt.Errorf("backup %s not found", v)
+		}
+		return v, nil
+	},
+	KindURL: func(_ Param, v, _ string) (string, error) {
+		u, err := url.Parse(v)
+		if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(v, " \t\r\n") || len(v) > 4096 {
+			return "", errors.New("the download URL must be an https:// timed URL")
+		}
+		return v, nil
+	},
+	KindBool: func(d Param, v, _ string) (string, error) {
+		if v != "true" && v != "false" {
+			return "", fmt.Errorf("%s must be true or false", d.Label)
+		}
+		return v, nil
+	},
+	KindChoice: func(d Param, v, _ string) (string, error) {
+		if !slices.Contains(d.Options, v) {
+			return "", fmt.Errorf("%s must be one of %s", d.Label, strings.Join(d.Options, ", "))
+		}
+		return v, nil
+	},
+	KindCIDRs: func(d Param, v, _ string) (string, error) {
+		ranges, err := cloudflare.Parse(v)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", d.Label, err)
+		}
+		list := make([]string, len(ranges))
+		for i, r := range ranges {
+			list[i] = r.String()
+		}
+		return strings.Join(list, " "), nil
+	},
+	KindWorlds: func(d Param, v, _ string) (string, error) {
+		ids := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' })
+		if len(ids) > 50 {
+			return "", fmt.Errorf("%s: at most 50 worlds", d.Label)
+		}
+		for _, id := range ids {
+			if !backup.WorldIDRe.MatchString(id) {
+				return "", fmt.Errorf("%s: %q is not a world ID", d.Label, id)
+			}
+		}
+		return strings.Join(ids, " "), nil
+	},
+	KindPassword: func(d Param, v, _ string) (string, error) {
+		if n := len([]rune(v)); n < MinWebPassword || n > 128 {
+			return "", fmt.Errorf("%s must have %d to 128 characters", d.Label, MinWebPassword)
+		}
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return "", fmt.Errorf("%s must be on one line", d.Label)
+		}
+		return v, nil
+	},
+}
+
+// matching accepts values that match re; msg gets the label and value.
+func matching(re *regexp.Regexp, msg string) validator {
+	return func(d Param, v, _ string) (string, error) {
+		if !re.MatchString(v) {
+			return "", fmt.Errorf(msg, d.Label, v)
+		}
+		return v, nil
+	}
+}
+
+// intRange accepts whole numbers from lo to hi; msg gets the label.
+func intRange(lo, hi int, msg string) validator {
+	return func(d Param, v, _ string) (string, error) {
+		if n, err := strconv.Atoi(v); err != nil || n < lo || n > hi {
+			return "", fmt.Errorf(msg, d.Label)
+		}
+		return v, nil
+	}
 }
 
 func checkSettings(p map[string]string) error {

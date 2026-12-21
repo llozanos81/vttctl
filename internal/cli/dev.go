@@ -33,7 +33,7 @@ same license key.`
 func (a *App) devCmd() *cobra.Command {
 	cmd := withEnv(&cobra.Command{
 		Use:     "dev",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Development instance: status, import from production, promote to production",
 		Long:    "Show the development instance.\n\n" + devHelp,
 		Args:    cobra.NoArgs,

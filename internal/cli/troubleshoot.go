@@ -35,7 +35,7 @@ func (a *App) troubleshootCmd() *cobra.Command {
 	var screenshot, asJSON bool
 	cmd := withEnv(&cobra.Command{
 		Use:     "troubleshoot",
-		GroupID: "info",
+		GroupID: groupInfo,
 		Short:   "Check that players can reach FoundryVTT at its public address, layer by layer",
 		Long: `Connect to FoundryVTT the way a player does, at HOSTNAME.DOMAIN, and check
 each layer on the way, reporting what it observed:
@@ -173,7 +173,7 @@ func (a *App) troubleshootTransport() http.RoundTripper {
 func (a *App) prodContainers(ctx context.Context) ([]troubleshoot.Container, error) {
 	out, err := a.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{
 		"ps", "-a", "--filter", "label=com.docker.compose.project=" + docker.ProdProject,
-		"--format", `{{.ID}}|{{.Label "com.docker.compose.service"}}|{{.State}}|{{.Status}}`,
+		"--format", `{{.ID}}|{{.Label "` + docker.ComposeServiceLabel + `"}}|{{.State}}|{{.Status}}`,
 	}})
 	if err != nil {
 		return nil, err

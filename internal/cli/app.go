@@ -135,11 +135,11 @@ All files live in ~/.vttctl (override with --home or VTTCTL_HOME).`,
 	f.BoolVar(&a.debug, "debug", false, "print debug messages")
 
 	root.AddGroup(
-		&cobra.Group{ID: "setup", Title: "Setup:"},
-		&cobra.Group{ID: "release", Title: "Releases and images:"},
-		&cobra.Group{ID: "run", Title: "Running FoundryVTT:"},
-		&cobra.Group{ID: "data", Title: "Backups and data:"},
-		&cobra.Group{ID: "info", Title: "Information:"},
+		&cobra.Group{ID: groupSetup, Title: "Setup:"},
+		&cobra.Group{ID: groupRelease, Title: "Releases and images:"},
+		&cobra.Group{ID: groupRun, Title: "Running FoundryVTT:"},
+		&cobra.Group{ID: groupData, Title: "Backups and data:"},
+		&cobra.Group{ID: groupInfo, Title: "Information:"},
 	)
 	root.AddCommand(
 		a.validateCmd(), a.refreshCmd(), a.selfUpdateCmd(), a.serviceCmd(), a.wizardCmd(), a.traefikCmd(), a.cloudflareCmd(), a.configCmd(), a.adminCmd(), a.migrateCmd(), a.defaultCmd(), a.upgradeCmd(),
@@ -303,10 +303,10 @@ func (a *App) writeSourceRules(cf []netip.Prefix) error {
 	if err := os.MkdirAll(a.Paths.NginxIncludes(), 0o755); err != nil {
 		return err
 	}
-	if err := writeIfChanged(a.Paths.NginxSourcesHTTP(), cloudflare.NginxHTTP(nginx, cf), 0o644); err != nil {
+	if err := writeIfChanged(a.Paths.NginxSourcesHTTP(), cloudflare.NginxHTTP(nginx, cf)); err != nil {
 		return err
 	}
-	return writeIfChanged(a.Paths.NginxSourcesServer(), cloudflare.NginxServer(nginx, cf), 0o644)
+	return writeIfChanged(a.Paths.NginxSourcesServer(), cloudflare.NginxServer(nginx, cf))
 }
 
 // writeTraefikFiles writes the Compose override for the TRAEFIK mode and,
@@ -316,7 +316,7 @@ func (a *App) writeTraefikFiles(cf []netip.Prefix) error {
 	if err != nil {
 		return err
 	}
-	if err := writeIfChanged(a.Paths.ComposeTraefik(), override, 0o644); err != nil {
+	if err := writeIfChanged(a.Paths.ComposeTraefik(), override); err != nil {
 		return err
 	}
 	if a.Cfg.Traefik != config.TraefikManaged {
@@ -336,15 +336,16 @@ func (a *App) writeTraefikFiles(cf []netip.Prefix) error {
 	if err != nil {
 		return err
 	}
-	return writeIfChanged(filepath.Join(a.Paths.TraefikDynamic(), "vttctl.yml"), dyn, 0o644)
+	return writeIfChanged(filepath.Join(a.Paths.TraefikDynamic(), "vttctl.yml"), dyn)
 }
 
-// writeIfChanged writes data atomically unless the file already has it.
-func writeIfChanged(path string, data []byte, perm os.FileMode) error {
+// writeIfChanged writes data atomically (mode 0644) unless the file
+// already has it.
+func writeIfChanged(path string, data []byte) error {
 	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
 		return nil
 	}
-	return config.WriteFileAtomic(path, data, perm)
+	return config.WriteFileAtomic(path, data, 0o644)
 }
 
 // installAgentBinary copies this vttctl into ~/.vttctl/bin for the Compose

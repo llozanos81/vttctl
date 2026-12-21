@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -18,7 +17,6 @@ import (
 	"github.com/llozanos81/vttctl/internal/cloudflare"
 	"github.com/llozanos81/vttctl/internal/config"
 	"github.com/llozanos81/vttctl/internal/docker"
-	"github.com/llozanos81/vttctl/internal/execx"
 	"github.com/llozanos81/vttctl/internal/foundry"
 	"github.com/llozanos81/vttctl/internal/logx"
 	"github.com/llozanos81/vttctl/internal/selfupdate"
@@ -29,7 +27,7 @@ func (a *App) serveCmd() *cobra.Command {
 	var listen string
 	cmd := withEnv(&cobra.Command{
 		Use:     "serve",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Run the /admin web interface agent (Compose starts it; see WEB_ADMIN)",
 		Long: `Serve the /admin web interface. Compose runs this as the "agent" service
 when WEB_ADMIN=true (the default); you do not normally run it by hand.
@@ -50,16 +48,18 @@ The page is only reachable through nginx, behind the /admin login
 				a.StatusURL = "http://" + docker.AppService + ":30000/api/status"
 			}
 			srv := &agent.Server{
-				Dir:        a.Paths.Backups(),
-				Uploads:    a.Paths.Uploads(),
-				Secrets:    a.Paths.Secrets(),
-				DevEnabled: a.Cfg.DevEnabled,
-				Version:    a.Version,
-				Jobs:       docker.Jobs{C: a.Docker},
-				Terminals:  docker.Terminals{C: a.Docker},
-				Reports:    a.troubleshootDir(),
-				Overview:   a.overview,
-				Refresh:    func() error { return a.refreshBackups("") },
+				Dir:           a.Paths.Backups(),
+				Uploads:       a.Paths.Uploads(),
+				Secrets:       a.Paths.Secrets(),
+				DevEnabled:    a.Cfg.DevEnabled,
+				Version:       a.Version,
+				Jobs:          docker.Jobs{C: a.Docker},
+				Terminals:     docker.Terminals{C: a.Docker},
+				Reports:       a.troubleshootDir(),
+				LogDir:        a.Paths.Logs(),
+				ContainerLogs: docker.ContainerLogs{C: a.Docker},
+				Overview:      a.overview,
+				Refresh:       func() error { return a.refreshBackups("") },
 			}
 			return a.serve(cmd.Context(), listen, srv)
 		},
@@ -138,13 +138,15 @@ func (a *App) overview(ctx context.Context) (any, error) {
 	if v, err := foundry.DownloadedVersions(a.Paths.Downloads()); err == nil {
 		versions["downloaded"] = v
 	}
-	if v, err := foundry.ExtractedVersions(a.Paths.Foundry()); err == nil {
-		versions["extracted"] = v
+	extracted, images := a.installed(ctx)
+	if extracted != nil {
+		versions["extracted"] = extracted
 	}
-	if v, err := a.Docker.ImageVersions(ctx); err == nil {
-		versions["images"] = v
+	if images != nil {
+		versions["images"] = images
 	}
 	out["versions"] = versions
+	checker := a.newRestoreChecker(extracted, images)
 
 	backups := []backupView{}
 	if files, err := backup.List(a.Paths.Backups()); err == nil {
@@ -165,7 +167,7 @@ func (a *App) overview(ctx context.Context) (any, error) {
 				m = *f.Manifest
 				v.Worlds = m.Worlds
 			}
-			v.Targets, v.Blocked = a.restoreTargets(ctx, m)
+			v.Targets, v.Blocked = checker.targets(m)
 			backups = append(backups, v)
 		}
 	}
@@ -254,29 +256,13 @@ func (a *App) traefikView(ctx context.Context, cfg config.Config) map[string]any
 
 func (a *App) containers(ctx context.Context) []containerView {
 	views := []containerView{}
-	for _, project := range []string{docker.ProdProject, docker.DevProject} {
-		raw, err := a.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{
-			"ps", "-a", "--filter", "label=com.docker.compose.project=" + project, "--format", "{{json .}}",
-		}})
-		if err != nil {
-			continue
+	cs, _ := docker.ContainerLogs{C: a.Docker}.Containers(ctx)
+	for _, c := range cs {
+		service := c.Service
+		if c.Project == docker.DevProject {
+			service = "dev " + service
 		}
-		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-			var c struct{ Labels, Status string }
-			if line == "" || json.Unmarshal([]byte(line), &c) != nil {
-				continue
-			}
-			service := ""
-			for _, kv := range strings.Split(c.Labels, ",") {
-				if k, v, ok := strings.Cut(kv, "="); ok && k == "com.docker.compose.service" {
-					service = v
-				}
-			}
-			if project == docker.DevProject {
-				service = "dev " + service
-			}
-			views = append(views, containerView{service, c.Status})
-		}
+		views = append(views, containerView{service, c.Status})
 	}
 	return views
 }

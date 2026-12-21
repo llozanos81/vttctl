@@ -18,7 +18,7 @@ import (
 func (a *App) validateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "validate",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Check the host and prepare ~/.vttctl (run this first)",
 		Long: `Check Docker and the Compose plugin, create the ~/.vttctl layout and the
 managed files, create .env (with the wizard on a terminal, otherwise with
@@ -101,7 +101,7 @@ Safe to run any time.`,
 func (a *App) wizardCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "wizard",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Create or edit .env interactively",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -205,7 +205,7 @@ func (a *App) migrateCmd() *cobra.Command {
 	var from string
 	cmd := &cobra.Command{
 		Use:     "migrate --from <old vttctl directory>",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Move .env, downloads, releases and backups from a vttctl.sh checkout",
 		Long: `Move the runtime data of an installation made with the old vttctl.sh
 (a git checkout) into ~/.vttctl: .env, downloads/, FoundryVTT/<version>/ and
@@ -244,7 +244,7 @@ Docker volumes and images are not touched.`,
 func (a *App) defaultCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "default [version]",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Set DEFAULT_VER, the FoundryVTT version `start` runs",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -269,7 +269,7 @@ func (a *App) upgradeCmd() *cobra.Command {
 	var force bool
 	cmd := withEnv(&cobra.Command{
 		Use:     "upgrade <version>",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Build a newer version, make it the default and restart",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

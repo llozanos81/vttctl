@@ -28,7 +28,7 @@ func (a *App) downloadCmd() *cobra.Command {
 	var urlFile string
 	cmd := withEnv(&cobra.Command{
 		Use:     "download <timed-url>",
-		GroupID: "release",
+		GroupID: groupRelease,
 		Short:   "Download and extract a FoundryVTT release",
 		Long: `Download a FoundryVTT release from a timed URL, validate it and extract it.
 
@@ -177,7 +177,7 @@ func (a *App) checkSupported(version string) error {
 func (a *App) extractCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "extract <version>",
-		GroupID: "release",
+		GroupID: groupRelease,
 		Short:   "Extract a downloaded release (download does this automatically)",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -253,7 +253,7 @@ func (a *App) buildCmd() *cobra.Command {
 	var force bool
 	cmd := withEnv(&cobra.Command{
 		Use:     "build [version]",
-		GroupID: "release",
+		GroupID: groupRelease,
 		Short:   "Build the Docker image foundryvtt:<version>",
 		Long: `Render the Dockerfile for an extracted version and build the image
 foundryvtt:<version>. Existing images are kept unless --force is given.`,
@@ -357,7 +357,7 @@ func (a *App) cleanupCmd() *cobra.Command {
 	var all bool
 	cmd := withEnv(&cobra.Command{
 		Use:     "cleanup [version]",
-		GroupID: "release",
+		GroupID: groupRelease,
 		Short:   "Delete a version's zip, extracted files and image (--all: every version)",
 		Long: `Delete the downloaded zip, the extracted directory and the Docker image of
 one FoundryVTT version. With --all, stop the containers and delete every

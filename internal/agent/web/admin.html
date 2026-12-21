@@ -131,6 +131,7 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
   <button data-tab="troubleshoot">Troubleshoot</button>
   <button data-tab="terminal">Terminal</button>
   <button data-tab="jobs">Jobs <span id="jobs-running"></span></button>
+  <button data-tab="logs">Logs</button>
   <button data-tab="actions">All commands</button>
 </nav>
 <main>
@@ -150,8 +151,7 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
   <div class="grid">
     <div class="card"><h3>Run FoundryVTT</h3><div class="stack" id="srv-run"></div></div>
     <div class="card"><h3>Inspect</h3><div class="stack" id="srv-inspect"></div>
-      <div class="row" style="margin-top:.6em"><label class="check">Log lines <input type="number" id="srv-tail" value="300" min="1" max="100000" style="width:6em"></label>
-        <button class="act" id="srv-logs">Container logs</button></div></div>
+      <div class="row" style="margin-top:.6em"><button class="act" id="srv-logs">FoundryVTT's log</button></div></div>
     <div class="card"><h3>Containers <span class="sp"></span></h3><div class="stack" id="srv-danger"></div></div>
   </div>
   <div class="grid" style="margin-top:.9em">
@@ -356,6 +356,24 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
     <p id="secret-box" hidden><button id="secret-show" class="act primary">Show the new password (once)</button> <code id="secret-value"></code></p>
     <pre id="log" tabindex="0">Select a job.</pre>
   </div>
+</section>
+
+<section class="tab" id="tab-logs">
+  <div class="card">
+    <h3>Logs <span class="sp"></span><span id="lg-info" class="muted"></span></h3>
+    <div class="row">
+      <select id="lg-source" aria-label="Log"></select>
+      <select id="lg-tail" aria-label="Lines"><option value="200">last 200 lines</option><option value="1000" selected>last 1000 lines</option><option value="5000">last 5000 lines</option><option value="20000">last 20000 lines</option></select>
+      <select id="lg-level" aria-label="Level"><option value="">all levels</option><option value="WARN">warnings and errors</option><option value="ERROR">errors only</option></select>
+      <input id="lg-q" type="search" placeholder="search" autocomplete="off" style="flex:1;min-width:10em">
+      <label class="check"><input type="checkbox" id="lg-follow"> follow</label>
+      <button class="act" id="lg-refresh">Refresh</button>
+      <button class="act small" id="lg-copy">Copy</button>
+      <a class="btn" id="lg-download" href="#" download>Download</a>
+    </div>
+    <p class="help">vttctl.log has every vttctl command, /admin job and this page's agent, tagged with the command. Containers show FoundryVTT, nginx, the login service and the others; finished jobs are kept after their containers are removed.</p>
+  </div>
+  <pre id="lg-text" tabindex="0">Choose a log.</pre>
 </section>
 
 <section class="tab" id="tab-actions">
@@ -657,7 +675,7 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
     var dz = $("srv-danger"); dz.textContent = "";
     ["clean", "clean-all"].forEach(function (id) { var n = actLine(id, {}); if (n) { dz.appendChild(n); } });
   }
-  $("srv-logs").addEventListener("click", function () { run("logs", { tail: $("srv-tail").value || "300" }); });
+  $("srv-logs").addEventListener("click", function () { showLogs("container:foundryvtt_prod:app"); });
   function fillButtons(box, list) {
     box = $(box); box.textContent = "";
     list.forEach(function (x) { var b = actButton(x[0], x[1] || {}, x[2], x[3]); if (b) { box.appendChild(b); } });
@@ -1275,12 +1293,64 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
   window.addEventListener("resize", function () { clearTimeout(term.rt); term.rt = setTimeout(resize, 150); });
   document.querySelector("#tabs button[data-tab=terminal]").addEventListener("click", function () { refreshTerminals(); setTimeout(resize, 0); });
 
+  // Logs tab: read-only views of vttctl.log, the containers and saved jobs.
+  var lg = { timer: null, loaded: false };
+  function logParams() {
+    var p = "source=" + encodeURIComponent($("lg-source").value) + "&tail=" + $("lg-tail").value;
+    if ($("lg-level").value) { p += "&level=" + $("lg-level").value; }
+    if ($("lg-q").value.trim()) { p += "&q=" + encodeURIComponent($("lg-q").value.trim()); }
+    return p;
+  }
+  function loadLogSources(select) {
+    return api("GET", "/logs").then(function (j) {
+      var sel = $("lg-source"), cur = select || sel.value, groups = {};
+      sel.textContent = "";
+      (j.sources || []).forEach(function (src) {
+        var g = groups[src.group];
+        if (!g) { g = groups[src.group] = el("optgroup", { label: src.group }); sel.appendChild(g); }
+        g.appendChild(el("option", { value: src.id, text: src.title + (src.state ? " (" + src.state + ")" : "") + (src.size ? " — " + human(src.size) : "") }));
+      });
+      if (cur && [].some.call(sel.options, function (o) { return o.value === cur; })) { sel.value = cur; }
+      lg.loaded = true;
+    }).catch(function () {});
+  }
+  function loadLog() {
+    if (!$("lg-source").value) { return Promise.resolve(); }
+    $("lg-download").href = API + "/log?source=" + encodeURIComponent($("lg-source").value) + "&download=1";
+    return api("GET", "/log?" + logParams()).then(function (j) {
+      var pre = $("lg-text"), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+      if (j.httpStatus !== 200) { pre.textContent = j.error || "Not available."; return; }
+      pre.textContent = j.text || "(no matching lines)";
+      $("lg-info").textContent = j.lines + " line" + (j.lines === 1 ? "" : "s") + (j.truncated ? " (older lines not shown)" : "");
+      if (atEnd || !lg.shown) { pre.scrollTop = pre.scrollHeight; }
+      lg.shown = true;
+    }).catch(function () {});
+  }
+  function followLogs() {
+    clearInterval(lg.timer);
+    if ($("lg-follow").checked) { lg.timer = setInterval(function () { if ($("tab-logs").className.indexOf("on") >= 0) { loadLog(); } }, 3000); }
+  }
+  function showLogs(source) {
+    showTab("logs");
+    loadLogSources(source).then(function () { lg.shown = false; loadLog(); });
+  }
+  ["lg-source", "lg-tail", "lg-level"].forEach(function (id) { $(id).addEventListener("change", function () { lg.shown = false; loadLog(); }); });
+  var lgSearch;
+  $("lg-q").addEventListener("input", function () { clearTimeout(lgSearch); lgSearch = setTimeout(loadLog, 300); });
+  $("lg-follow").addEventListener("change", followLogs);
+  $("lg-refresh").addEventListener("click", function () { loadLogSources().then(loadLog); });
+  $("lg-copy").addEventListener("click", function () {
+    if (navigator.clipboard) { navigator.clipboard.writeText($("lg-text").textContent).then(function () { toast("Log copied."); }); }
+  });
+  document.querySelector("#tabs button[data-tab=logs]").addEventListener("click", function () { if (!lg.loaded) { showLogs("vttctl"); } });
+
   // Start.
   passwordForm("bkpw-form", "bkpw-1", "bkpw-2", "bkpw-msg", "backup-password-set", 15);
   passwordForm("adpw-form", "adpw-1", "adpw-2", "adpw-msg", "admin-password", 15);
   showTab(location.hash.slice(1) || "dash");
   if (location.hash === "#troubleshoot") { loadReport(); }
   if (location.hash === "#terminal") { refreshTerminals(); }
+  if (location.hash === "#logs") { showLogs("vttctl"); }
   api("GET", "/actions").then(function (j) {
     state.actions = j.actions || [];
     state.maxChunk = j.maxChunk || state.maxChunk;

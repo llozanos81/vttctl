@@ -13,6 +13,11 @@ existing install, run `vttctl migrate --from <old checkout>`.
 
 ### Added
 
+- Logs tab in `/admin`: `vttctl.log`, every vttctl container's output and
+  the saved job logs, with line count, warning/error filter, search,
+  follow, copy and download. Only files under `~/.vttctl/logs` and
+  containers of `foundryvtt_prod` and `foundryvtt_dev` can be read. The
+  Server tab's "FoundryVTT's log" button opens it.
 - Every vttctl command, `/admin` job and the agent append their log lines to
   `~/.vttctl/logs/vttctl.log`, tagged with the command (rotated at
   10 MiB). The output of finished `/admin` jobs is saved in
@@ -150,6 +155,10 @@ existing install, run `vttctl migrate --from <old checkout>`.
 
 ### Changed
 
+- The `/admin` dashboard asks Docker the same number of times however many
+  backups there are: the version table and the installed versions are read
+  once per refresh (before: one `docker image ls` per backup), and the
+  containers come from one `docker ps` instead of one per project.
 - The Traefik labels moved from `docker-compose.yml` to the generated
   `docker-compose.traefik.yml`. The defaults keep the old behaviour (network
   `frontend`, entry point `web`); the router is now named `vttctl`.

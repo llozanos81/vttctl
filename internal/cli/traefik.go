@@ -44,7 +44,7 @@ var (
 func (a *App) traefikCmd() *cobra.Command {
 	cmd := withEnv(&cobra.Command{
 		Use:     "traefik",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Show how FoundryVTT is published through Traefik (HTTPS)",
 		Long: `Show the TRAEFIK mode, the Traefik containers on this host and, for the
 Traefik run by vttctl, its certificate.
@@ -248,20 +248,9 @@ func describeAll(found []traefik.Instance) string {
 
 func (a *App) setupExternal(ctx context.Context, cfg *config.Config, inst *traefik.Instance, o traefikOpts, interactive bool) error {
 	cfg.Traefik = config.TraefikExternal
-	// Network.
-	switch {
-	case o.network != "":
-		cfg.TraefikNetwork = o.network
-	case inst != nil && len(inst.Networks) == 1:
-		cfg.TraefikNetwork = inst.Networks[0]
-	case inst != nil && len(inst.Networks) > 1 && interactive:
-		i, err := a.Prompt.Choose("Network shared by Traefik and nginx:", inst.Networks, cfg.TraefikNetwork)
-		if err != nil {
-			return err
-		}
-		cfg.TraefikNetwork = inst.Networks[i]
-	case inst != nil && len(inst.Networks) > 1:
-		return fmt.Errorf("%s is on several networks (%s): choose one with --network", inst.Name, strings.Join(inst.Networks, ", "))
+	var err error
+	if cfg.TraefikNetwork, err = a.chooseNetwork(inst, o, cfg.TraefikNetwork, interactive); err != nil {
+		return err
 	}
 	if !a.Docker.NetworkExists(ctx, cfg.TraefikNetwork) {
 		return fmt.Errorf("network %s does not exist", cfg.TraefikNetwork)
@@ -270,7 +259,70 @@ func (a *App) setupExternal(ctx context.Context, cfg *config.Config, inst *traef
 		a.Log.Warnf("%s does not seem to read Docker labels: add --providers.docker=true to its arguments.", inst.Name)
 	}
 
-	// Entry point, and whether it is HTTPS.
+	ep, err := a.chooseEntrypoint(inst, o, cfg.TraefikEntrypoint, interactive)
+	if err != nil {
+		return err
+	}
+	cfg.TraefikEntrypoint = ep.Name
+	https := ep.HTTPS()
+	switch {
+	case o.httpsSet:
+		https = o.https
+	case ep.Address == "" && interactive:
+		if https, err = a.Prompt.Confirm("Does entry point " + ep.Name + " serve HTTPS?"); err != nil {
+			return err
+		}
+	}
+	cfg.SSLEnabled = https
+	cfg.PublicProdPort = 80
+	if https {
+		cfg.PublicProdPort = 443
+	}
+
+	cfg.TraefikCertResolver = ""
+	if https {
+		if cfg.TraefikCertResolver, err = a.chooseResolver(inst, o, interactive); err != nil {
+			return err
+		}
+	}
+	if err := a.askPublicName(cfg, interactive, https && cfg.TraefikCertResolver != ""); err != nil {
+		return err
+	}
+
+	// The login lockout must see clients, not Traefik.
+	subnets, err := a.Docker.NetworkSubnets(ctx, cfg.TraefikNetwork)
+	if err != nil {
+		return fmt.Errorf("inspect network %s: %w", cfg.TraefikNetwork, err)
+	}
+	cfg.TrustedProxies = mergeList(cfg.TrustedProxies, subnets)
+	return nil
+}
+
+// chooseNetwork picks the network shared by Traefik and nginx: the flag,
+// Traefik's only network, or the user's choice; cur when nothing is known.
+func (a *App) chooseNetwork(inst *traefik.Instance, o traefikOpts, cur string, interactive bool) (string, error) {
+	switch {
+	case o.network != "":
+		return o.network, nil
+	case inst == nil || len(inst.Networks) == 0:
+		return cur, nil
+	case len(inst.Networks) == 1:
+		return inst.Networks[0], nil
+	case interactive:
+		i, err := a.Prompt.Choose("Network shared by Traefik and nginx:", inst.Networks, cur)
+		if err != nil {
+			return "", err
+		}
+		return inst.Networks[i], nil
+	default:
+		return "", fmt.Errorf("%s is on several networks (%s): choose one with --network", inst.Name, strings.Join(inst.Networks, ", "))
+	}
+}
+
+// chooseEntrypoint picks Traefik's entry point for FoundryVTT: the flag,
+// the user's choice, or the HTTPS one (the first if none is). A named
+// entry point gets its address from Traefik when Traefik has it.
+func (a *App) chooseEntrypoint(inst *traefik.Instance, o traefikOpts, cur string, interactive bool) (traefik.Entrypoint, error) {
 	var eps []traefik.Entrypoint
 	if inst != nil {
 		eps = inst.Entrypoints
@@ -279,13 +331,13 @@ func (a *App) setupExternal(ctx context.Context, cfg *config.Config, inst *traef
 	if ep.Name == "" {
 		switch {
 		case len(eps) == 0 && interactive:
-			name, err := a.Prompt.Ask("Traefik entry point for FoundryVTT", cfg.TraefikEntrypoint)
+			name, err := a.Prompt.Ask("Traefik entry point for FoundryVTT", cur)
 			if err != nil {
-				return err
+				return ep, err
 			}
 			ep.Name = name
 		case len(eps) == 0:
-			ep.Name = cfg.TraefikEntrypoint
+			ep.Name = cur
 		case interactive && len(eps) > 1:
 			items := make([]string, len(eps))
 			for i, e := range eps {
@@ -293,7 +345,7 @@ func (a *App) setupExternal(ctx context.Context, cfg *config.Config, inst *traef
 			}
 			i, err := a.Prompt.Choose("Traefik entry point for FoundryVTT:", items, "")
 			if err != nil {
-				return err
+				return ep, err
 			}
 			ep = eps[i]
 		default:
@@ -310,62 +362,34 @@ func (a *App) setupExternal(ctx context.Context, cfg *config.Config, inst *traef
 			ep = e
 		}
 	}
-	cfg.TraefikEntrypoint = ep.Name
-	https := ep.HTTPS()
+	return ep, nil
+}
+
+// chooseResolver picks the certificate resolver for an HTTPS entry point;
+// "" means Traefik's default or file certificates.
+func (a *App) chooseResolver(inst *traefik.Instance, o traefikOpts, interactive bool) (string, error) {
+	var resolvers []string
+	if inst != nil {
+		resolvers = inst.Resolvers
+	}
 	switch {
-	case o.httpsSet:
-		https = o.https
-	case ep.Address == "" && interactive:
-		ok, err := a.Prompt.Confirm("Does entry point " + ep.Name + " serve HTTPS?")
-		if err != nil {
-			return err
+	case o.resolver == "none":
+		return "", nil
+	case o.resolver != "":
+		return o.resolver, nil
+	case len(resolvers) == 1 && !interactive:
+		return resolvers[0], nil
+	case len(resolvers) > 0 && interactive:
+		items := append(slices.Clone(resolvers), "None (Traefik's default or file certificates)")
+		i, err := a.Prompt.Choose("Certificate resolver:", items, "")
+		if err != nil || i >= len(resolvers) {
+			return "", err
 		}
-		https = ok
+		return resolvers[i], nil
+	case len(resolvers) > 1:
+		return "", fmt.Errorf("%s has several certificate resolvers (%s): choose one with --certresolver", inst.Name, strings.Join(resolvers, ", "))
 	}
-	cfg.SSLEnabled = https
-	if https {
-		cfg.PublicProdPort = 443
-	} else {
-		cfg.PublicProdPort = 80
-	}
-
-	// Certificate resolver.
-	cfg.TraefikCertResolver = ""
-	if https {
-		var resolvers []string
-		if inst != nil {
-			resolvers = inst.Resolvers
-		}
-		switch {
-		case o.resolver == "none":
-		case o.resolver != "":
-			cfg.TraefikCertResolver = o.resolver
-		case len(resolvers) == 1 && !interactive:
-			cfg.TraefikCertResolver = resolvers[0]
-		case len(resolvers) > 0 && interactive:
-			items := append(slices.Clone(resolvers), "None (Traefik's default or file certificates)")
-			i, err := a.Prompt.Choose("Certificate resolver:", items, "")
-			if err != nil {
-				return err
-			}
-			if i < len(resolvers) {
-				cfg.TraefikCertResolver = resolvers[i]
-			}
-		case len(resolvers) > 1:
-			return fmt.Errorf("%s has several certificate resolvers (%s): choose one with --certresolver", inst.Name, strings.Join(resolvers, ", "))
-		}
-	}
-	if err := a.askPublicName(cfg, interactive, https && cfg.TraefikCertResolver != ""); err != nil {
-		return err
-	}
-
-	// The login lockout must see clients, not Traefik.
-	subnets, err := a.Docker.NetworkSubnets(ctx, cfg.TraefikNetwork)
-	if err != nil {
-		return fmt.Errorf("inspect network %s: %w", cfg.TraefikNetwork, err)
-	}
-	cfg.TrustedProxies = mergeList(cfg.TrustedProxies, subnets)
-	return nil
+	return "", nil
 }
 
 // setupCloudflare serves plain HTTP to Cloudflare, which serves HTTPS to

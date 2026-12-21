@@ -209,7 +209,7 @@ restarting nginx.`,
 func (a *App) adminCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "admin",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Manage the /admin web interface login",
 		Long: `The /admin page runs vttctl commands from a browser: status, downloads,
 builds, upgrades, start/stop, backups, uploads and restores. It needs
@@ -222,7 +222,7 @@ WEB_ADMIN=true (the default) and its own login, separate from /backups.`,
 func (a *App) configCmd() *cobra.Command {
 	cmd := withEnv(&cobra.Command{
 		Use:     "config",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Show the .env settings (config set KEY=VALUE changes them)",
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {

@@ -16,7 +16,7 @@ import (
 func (a *App) startCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "start",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Start FoundryVTT (and the dev instance if DEV_ENABLED)",
 		Args:    cobra.NoArgs,
 		RunE:    func(cmd *cobra.Command, _ []string) error { return a.start(cmd.Context()) },
@@ -64,7 +64,7 @@ func (a *App) removeDisabledAgent(ctx context.Context) {
 func (a *App) refreshCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "refresh",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Apply a newly installed vttctl to this install, without stopping FoundryVTT",
 		Long: `Apply a newly installed vttctl to this install. install.sh runs it for you
 after an upgrade.
@@ -170,7 +170,7 @@ func (a *App) appOutdated(ctx context.Context, dev bool, project string) bool {
 func (a *App) stopCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "stop",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Stop FoundryVTT gracefully",
 		Args:    cobra.NoArgs,
 		RunE:    func(cmd *cobra.Command, _ []string) error { return a.stop(cmd.Context()) },
@@ -203,7 +203,7 @@ func (a *App) stop(ctx context.Context) error {
 func (a *App) restartCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "restart",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Stop and start FoundryVTT (applies .env and DEFAULT_VER changes)",
 		Args:    cobra.NoArgs,
 		RunE:    func(cmd *cobra.Command, _ []string) error { return a.restart(cmd.Context()) },
@@ -222,8 +222,9 @@ func (a *App) restart(ctx context.Context) error {
 	return a.start(ctx)
 }
 
-func (a *App) appContainer(ctx context.Context, project string) (string, error) {
-	id, err := a.Docker.Container(ctx, project, docker.AppService)
+// appContainer returns the running production app container.
+func (a *App) appContainer(ctx context.Context) (string, error) {
+	id, err := a.Docker.Container(ctx, docker.ProdProject, docker.AppService)
 	if err != nil {
 		return "", err
 	}
@@ -237,11 +238,11 @@ func (a *App) reloadCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "reload",
 		Aliases: []string{"force-reload"},
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Restart the FoundryVTT Node.js process inside the container",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			id, err := a.appContainer(cmd.Context(), docker.ProdProject)
+			id, err := a.appContainer(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -259,7 +260,7 @@ func (a *App) logsCmd() *cobra.Command {
 	var tail string
 	cmd := withEnv(&cobra.Command{
 		Use:     "logs",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Show container logs (-f to follow)",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -279,14 +280,14 @@ func (a *App) logsCmd() *cobra.Command {
 func (a *App) attachCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "attach",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Open a shell in the FoundryVTT container",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !a.Prompt.Interactive {
 				return errors.New("attach needs a terminal; use `docker exec` for scripted commands")
 			}
-			id, err := a.appContainer(cmd.Context(), docker.ProdProject)
+			id, err := a.appContainer(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -298,14 +299,14 @@ func (a *App) attachCmd() *cobra.Command {
 func (a *App) monitorCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "monitor",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Open the PM2 process monitor in the container",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !a.Prompt.Interactive {
 				return errors.New("monitor needs a terminal; use `vttctl logs` or `vttctl info` instead")
 			}
-			id, err := a.appContainer(cmd.Context(), docker.ProdProject)
+			id, err := a.appContainer(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -318,7 +319,7 @@ func (a *App) cleanCmd() *cobra.Command {
 	var all bool
 	cmd := withEnv(&cobra.Command{
 		Use:     "clean",
-		GroupID: "run",
+		GroupID: groupRun,
 		Short:   "Remove the containers (--all also deletes the user data volume)",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

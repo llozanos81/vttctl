@@ -52,7 +52,7 @@ func (a *App) restoreCmd() *cobra.Command {
 	var f restoreFlags
 	cmd := withEnv(&cobra.Command{
 		Use:     "restore [backup]",
-		GroupID: "data",
+		GroupID: groupData,
 		Short:   "Restore a backup into the user data volume",
 		Long: `Restore a backup from ~/.vttctl/backups/FoundryVTT into the user data
 volume. Without an argument, pick one from a list (with --yes: the latest).
@@ -78,7 +78,7 @@ func (a *App) restoreTarCmd() *cobra.Command {
 	var f restoreFlags
 	cmd := withEnv(&cobra.Command{
 		Use:     "restore-tar <file>",
-		GroupID: "data",
+		GroupID: groupData,
 		Short:   "Restore any FoundryVTT user-data archive (.tar, .tar.gz, .tgz, .tar.bz2)",
 		Long: `Restore an archive made outside vttctl. The archive must contain the
 FoundryVTT user-data directories (Data, Config, Logs) at any depth; leading
@@ -106,7 +106,7 @@ func (a *App) restoreDevCmd() *cobra.Command {
 	var f restoreFlags
 	cmd := withEnv(&cobra.Command{
 		Use:     "restoredev [backup]",
-		GroupID: "data",
+		GroupID: groupData,
 		Short:   "Restore a backup (default: the latest) into the development instance",
 		Long:    "Restore a backup into the development instance, which also runs DEFAULT_VER.\n\n" + restoreHelp,
 		Args:    cobra.MaximumNArgs(1),
@@ -159,7 +159,7 @@ func (a *App) backupInspectCmd() *cobra.Command {
 			for _, wd := range m.Worlds {
 				fmt.Fprintf(w, "World:        %-24s FoundryVTT %-8s %s %s\n", wd.ID, orUnknown(wd.CoreVersion), wd.System, wd.SystemVersion)
 			}
-			ok, bad := a.restoreTargets(cmd.Context(), m)
+			ok, bad := a.newRestoreChecker(a.installed(cmd.Context())).targets(m)
 			fmt.Fprintf(w, "Restore into: %s\n", strings.Join(ok, ", "))
 			if len(ok) == 0 {
 				fmt.Fprintf(w, "Restore into: none of the installed versions\n")
@@ -186,37 +186,52 @@ func logWorlds(log *logx.Logger, worlds []backup.World) {
 	}
 }
 
-// installedVersions lists versions that are extracted or have an image.
-func (a *App) installedVersions(ctx context.Context) []string {
+// installedVersions lists versions that are extracted or have an image,
+// sorted, without duplicates.
+func installedVersions(extracted, images []string) []string {
 	seen := map[string]bool{}
 	var out []string
-	add := func(vs []string) {
-		for _, v := range vs {
-			if !seen[v] {
-				seen[v] = true
-				out = append(out, v)
-			}
+	for _, v := range append(append([]string{}, extracted...), images...) {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
 		}
-	}
-	if vs, err := foundry.ExtractedVersions(a.Paths.Foundry()); err == nil {
-		add(vs)
-	}
-	if vs, err := a.Docker.ImageVersions(ctx); err == nil {
-		add(vs)
 	}
 	foundry.Sort(out)
 	return out
 }
 
-// restoreTargets splits the installed versions into those that can run
-// the backup's data and the reasons the others cannot.
-func (a *App) restoreTargets(ctx context.Context, m backup.Manifest) (ok, bad []string) {
+// restoreChecker answers which installed versions can run a backup. It
+// reads the version table and asks Docker once, then serves any number
+// of backups (the dashboard lists them all every few seconds).
+type restoreChecker struct {
+	compat    map[int]foundry.Compat
+	err       error
+	installed []string
+}
+
+// newRestoreChecker builds a checker from the extracted versions and the
+// image tags the caller already has.
+func (a *App) newRestoreChecker(extracted, images []string) restoreChecker {
 	compat, err := foundry.LoadCompat(a.Paths.FoundryJSON())
-	if err != nil {
-		return nil, []string{err.Error()}
+	return restoreChecker{compat: compat, err: err, installed: installedVersions(extracted, images)}
+}
+
+// installed reads the extracted versions and image tags.
+func (a *App) installed(ctx context.Context) (extracted, images []string) {
+	extracted, _ = foundry.ExtractedVersions(a.Paths.Foundry())
+	images, _ = a.Docker.ImageVersions(ctx)
+	return extracted, images
+}
+
+// targets splits the installed versions into those that can run the
+// backup's data and the reasons the others cannot.
+func (rc restoreChecker) targets(m backup.Manifest) (ok, bad []string) {
+	if rc.err != nil {
+		return nil, []string{rc.err.Error()}
 	}
-	for _, v := range a.installedVersions(ctx) {
-		if err := foundry.CheckRestore(compat, m.Newest(), m.Oldest(), v); err != nil {
+	for _, v := range rc.installed {
+		if err := foundry.CheckRestore(rc.compat, m.Newest(), m.Oldest(), v); err != nil {
 			bad = append(bad, v+": "+err.Error())
 		} else {
 			ok = append(ok, v)

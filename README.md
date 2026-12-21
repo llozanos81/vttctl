@@ -231,7 +231,7 @@ command is available, in these tabs:
   free disk space, and alerts: server stopped, no recent backup, low disk,
   no HTTPS, missing certificate, an old Cloudflare address list, a newer
   vttctl release.
-- **Server:** start, restart, reload and stop; logs, host information,
+- **Server:** start, restart, reload and stop; host information,
   status, diagnostics, `validate`, `version`; remove containers or data.
   Upgrade vttctl and `/admin` (`self-update`), restart `/admin`, install or
   remove the boot service, and reboot the Linux server.
@@ -255,6 +255,12 @@ command is available, in these tabs:
   [Troubleshooting](#troubleshooting).
 - **Terminal:** `attach` (a shell in FoundryVTT's container), `monitor`,
   `logs -f` and `wizard` in a terminal in the page (xterm.js).
+- **Logs:** read `vttctl.log` (and the rotated `.1`), the output of each
+  vttctl container (FoundryVTT, nginx, the login service, the agent, dev)
+  and of finished jobs. Choose how many lines, keep only warnings or
+  errors, search, follow new lines every 3 seconds, copy or download.
+  Read-only: no file outside `~/.vttctl/logs` and no container outside
+  vttctl's two Compose projects can be opened.
 - **Jobs:** every action runs as a job; its live log stays available and
   can be copied.
 - **All commands:** the full catalog, with every option.

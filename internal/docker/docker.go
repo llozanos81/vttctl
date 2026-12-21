@@ -233,8 +233,8 @@ func (c *Client) ContainerLabel(ctx context.Context, id, label string) (string, 
 // or "" when it is not running.
 func (c *Client) Container(ctx context.Context, project, service string) (string, error) {
 	out, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{
-		"ps", "--filter", "label=com.docker.compose.project=" + project,
-		"--filter", "label=com.docker.compose.service=" + service,
+		"ps", "--filter", "label=" + ComposeProjectLabel + "=" + project,
+		"--filter", "label=" + ComposeServiceLabel + "=" + service,
 		"--format", "{{.ID}}",
 	}})
 	if err != nil {

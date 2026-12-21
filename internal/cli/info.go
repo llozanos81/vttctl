@@ -18,7 +18,7 @@ import (
 func (a *App) infoCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "info",
-		GroupID: "info",
+		GroupID: groupInfo,
 		Short:   "Show whether FoundryVTT is running and which world is active",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -42,7 +42,7 @@ func (a *App) statusCmd() *cobra.Command {
 	var asJSON bool
 	cmd := withEnv(&cobra.Command{
 		Use:     "status",
-		GroupID: "info",
+		GroupID: groupInfo,
 		Short:   "Show host information (--json: FoundryVTT status as JSON)",
 		Long: `Without flags, print host information: OS support, CPU, memory, network,
 Docker. With --json, print FoundryVTT's status in vttctl's stable schema:
@@ -104,12 +104,12 @@ var diagnosticsPaths = []string{
 func (a *App) diagCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "diag",
-		GroupID: "info",
+		GroupID: groupInfo,
 		Short:   "Print FoundryVTT's diagnostics.json from the container",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			id, err := a.appContainer(ctx, docker.ProdProject)
+			id, err := a.appContainer(ctx)
 			if err != nil {
 				return err
 			}
@@ -143,7 +143,7 @@ func (a *App) printJSON(raw []byte) error {
 func (a *App) webCmd() *cobra.Command {
 	return withEnv(&cobra.Command{
 		Use:     "web",
-		GroupID: "info",
+		GroupID: groupInfo,
 		Short:   "Show nginx connection statistics",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -168,7 +168,7 @@ func (a *App) webCmd() *cobra.Command {
 func (a *App) versionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "version",
-		GroupID: "info",
+		GroupID: groupInfo,
 		Short:   "Print the vttctl version",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

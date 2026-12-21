@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -391,5 +392,49 @@ func TestCommandsLogUnderHome(t *testing.T) {
 	}
 	if !strings.Contains(string(got), "] [dev version] * The development instance runs FoundryVTT 13.351.") {
 		t.Errorf("log lines lack the command tag:\n%s", got)
+	}
+}
+
+// The dashboard is polled every 10 seconds: its cost must not grow with
+// the number of backups.
+func TestOverviewDockerCallsDoNotGrowWithBackups(t *testing.T) {
+	calls := func(backups int) (total, images int) {
+		h := newHarness(t)
+		h.writeEnv(t, "DEFAULT_VER=13.351\n")
+		dir := filepath.Join(h.home, "backups", "FoundryVTT")
+		_ = os.MkdirAll(dir, 0o755)
+		compat, err := os.ReadFile(filepath.Join("..", "..", "assets", "home", "FoundryVTT", "foundryvtt.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.MkdirAll(filepath.Join(h.home, "FoundryVTT"), 0o755)
+		_ = os.WriteFile(filepath.Join(h.home, "FoundryVTT", "foundryvtt.json"), compat, 0o644)
+		for i := 0; i < backups; i++ {
+			_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("foundry_userdata_13.351-202612%02d.tar", i+1)), []byte("x"), 0o644)
+		}
+		if err := h.run("version"); err != nil { // loads paths and config
+			t.Fatal(err)
+		}
+		before := len(h.fake.Calls)
+		if _, err := h.app.overview(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range h.fake.Commands()[before:] {
+			if strings.HasPrefix(c, "docker ") {
+				total++
+			}
+			if strings.HasPrefix(c, "docker image ls") {
+				images++
+			}
+		}
+		return total, images
+	}
+	one, img1 := calls(1)
+	many, imgN := calls(12)
+	if many != one || imgN != 1 || img1 != 1 {
+		t.Errorf("docker calls: %d with 1 backup, %d with 12; docker images: %d and %d", one, many, img1, imgN)
+	}
+	if one > 8 {
+		t.Errorf("overview runs %d docker commands", one)
 	}
 }

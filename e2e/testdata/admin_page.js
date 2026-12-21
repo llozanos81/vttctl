@@ -172,6 +172,18 @@ function tarWithWorld(world, size) {
   $("modal-ok").click();
   await until(() => /Password changed/.test($("bkpw-msg").textContent), "password job", 120000);
   console.log("backups password:", $("bkpw-msg").textContent);
+
+  // Logs: vttctl.log first, then FoundryVTT's container from the Server tab.
+  d.querySelector("#tabs button[data-tab=logs]").click();
+  await until(() => $("lg-source").value === "vttctl" && /\] \[(INFO|WARN|ERROR)\] \[/.test($("lg-text").textContent), "vttctl.log");
+  console.log("log sources:", [...$("lg-source").options].map((o) => o.value).join(", "));
+  $("lg-level").value = "ERROR"; $("lg-level").dispatchEvent(new w.Event("change"));
+  await until(() => !/\] \[INFO\] \[/.test($("lg-text").textContent), "level filter");
+  w.vttctlAdmin.showTab("server");
+  $("srv-logs").click();
+  await until(() => $("lg-source").value === "container:foundryvtt_prod:app" && /Foundry/i.test($("lg-text").textContent), "FoundryVTT container log");
+  if (!/source=container%3Afoundryvtt_prod%3Aapp&download=1$/.test($("lg-download").href)) throw new Error("download link " + $("lg-download").href);
+  console.log("app log:", $("lg-info").textContent);
   console.log("OK");
   process.exit(0);
 })().catch((e) => { console.error("FAIL:", e.message); process.exit(1); });

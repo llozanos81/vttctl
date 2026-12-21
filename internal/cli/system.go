@@ -25,7 +25,7 @@ from the CLI and from /admin alike.`
 func (a *App) serviceCmd() *cobra.Command {
 	cmd := withEnv(&cobra.Command{
 		Use:     "service",
-		GroupID: "setup",
+		GroupID: groupSetup,
 		Short:   "Show whether vttctl runs as a systemd service",
 		Long: `Show the state of the systemd units installed by ` + "`vttctl service install`" + `.
 
@@ -71,7 +71,7 @@ but nothing stops them cleanly before a shutdown.
 func (a *App) systemCmd() *cobra.Command {
 	cmd := withEnv(&cobra.Command{
 		Use:     "system",
-		GroupID: "info",
+		GroupID: groupInfo,
 		Short:   "Show the server's uptime, pending reboot and vttctl service",
 		Args:    cobra.NoArgs,
 		RunE:    func(cmd *cobra.Command, _ []string) error { return a.systemStatus(cmd.Context()) },
