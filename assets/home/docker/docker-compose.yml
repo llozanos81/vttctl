@@ -48,7 +48,7 @@ services:
       # Checks the /admin and /backups logins for nginx (auth_request) and
       # locks out addresses after repeated failures. No Docker access and a
       # read-only file system; it only reads the htpasswd files.
-      image: busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+      image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
       restart: always
       user: "${VTTCTL_UID}:${VTTCTL_GID}"
       read_only: true
