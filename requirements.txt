@@ -1,9 +1,0 @@
-click
-python-dotenv
-docker
-requests
-pytest
-rich
-pydantic
-pydantic-settings
-psutil
