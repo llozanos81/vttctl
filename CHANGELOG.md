@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `/admin` has the look of foundryvtt.com: dark cool surfaces, parchment
+  text, amber and brick-red accents, Signika and Amiri fonts, Cinzel for
+  the title and Font Awesome Free icons on the tabs (free stand-ins for the
+  site's commercial Modesto Condensed and Font Awesome Pro; SIL OFL,
+  embedded in the binary; the page still loads nothing from other sites).
 - The `/admin` dashboard runs its Docker and status queries in parallel
   (as fast as the slowest one) and stops refreshing while the browser tab
   is hidden.
