@@ -136,6 +136,7 @@ vttctl keeps every file it downloads or generates in `~/.vttctl`. Use
 ```text
 ~/.vttctl/
 ├── .env                     configuration
+├── vttctl.lock              held by the command changing the install (see below)
 ├── downloads/               FoundryVTT release zips (and install.sh's staging)
 ├── FoundryVTT/
 │   ├── <version>/           extracted releases (Docker build context)
@@ -160,6 +161,13 @@ example `[2026-12-21 10:00:00] [INFO] [backup] * …`. It is rotated to
 containers; older ones are removed after their output is saved in
 `logs/jobs/` (the newest 500 are kept). Passwords and download URLs never
 reach these logs. Terminal sessions are not recorded.
+
+One change at a time: every command that changes the installation (CLI,
+`/admin` job or scheduled unit) holds `vttctl.lock` while it runs. Another
+one started meanwhile stops at once with `another vttctl command is
+changing this installation (vttctl restore, pid …, since …)`. Commands that
+only read (`status`, `info`, `logs`, `backup list`, …) never wait. The lock
+is released when the command ends, even if it is killed.
 
 Files outside `~/.vttctl` are only those that must live elsewhere: the
 binary on your `PATH`, the service units in `/etc` (`vttctl service
@@ -279,7 +287,9 @@ without a log driver; at most 2 run at a time, and a session closes after
 header as every other change. xterm.js is served from the binary, so the
 page loads nothing from other sites.
 
-Passwords chosen in the page must have at least 15 characters. They never
+Passwords for `/admin` and `/backups`, chosen in the page or with the CLI,
+must have 15 to 128 characters (NIST SP 800-63B's minimum for a single
+factor); passwords set earlier keep working. They never
 reach a command line or a log: they are passed in a private file
 (`--password-file`) that vttctl deletes after reading. After you change the
 `/admin` password, the browser asks you to log in again.
@@ -319,7 +329,8 @@ OWASP and NIST SP 800-63B guidance on rate-limiting failed logins:
   correct password**, with `429 Too Many Requests` and `Retry-After`. A
   locked-out attacker therefore cannot keep testing guesses.
 - Other addresses are not affected, so an attacker cannot lock you out
-  from somewhere else.
+  from somewhere else. An IPv6 client counts as its whole `/64` network,
+  since it can pick any address in it.
 - A successful login, or 24 hours without failures, clears the count. The
   browser resending a password that already failed counts once.
 - `vttctl restart` clears all lockouts.
@@ -429,7 +440,11 @@ vttctl backup --cleanup     # pick old backups to delete
 ```
 
 Backups are written to `~/.vttctl/backups/FoundryVTT/` as
-`foundry_userdata_<version>-<YYYYMMDD>.tar`, each with an `.md5` file. The
+`foundry_userdata_<version>-<YYYYMMDD>.tar`, each with an `.md5` file. A
+backup never replaces another: a second one on the same day gets the time,
+`foundry_userdata_<version>-<YYYYMMDD>.<HHMMSS>.tar`. vttctl refuses to
+start a backup that would leave less than 1 GiB free, before stopping
+FoundryVTT. The
 first entry of the archive, `vttctl-backup.json` (also kept next to it as
 `<file>.json`), records the FoundryVTT version that ran on the data and,
 for each world, the version that last migrated it. `vttctl backup inspect

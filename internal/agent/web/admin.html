@@ -1328,7 +1328,7 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
   }
   function followLogs() {
     clearInterval(lg.timer);
-    if ($("lg-follow").checked) { lg.timer = setInterval(function () { if ($("tab-logs").className.indexOf("on") >= 0) { loadLog(); } }, 3000); }
+    if ($("lg-follow").checked) { lg.timer = setInterval(function () { if (!document.hidden && $("tab-logs").className.indexOf("on") >= 0) { loadLog(); } }, 3000); }
   }
   // showLogs opens a log in full: filters left from another log would
   // hide its lines.
@@ -1366,7 +1366,10 @@ textarea { width:100%; min-height:10em; background:var(--bg); color:var(--text);
       Promise.resolve(p).then(loop, loop);
     }, 2000);
   })();
-  setInterval(function () { if (!jobsRunning()) { refreshJobs(); } refreshOverview(); }, 10000);
+  // Refresh every 10 seconds while the page is visible; a hidden tab costs
+  // the server nothing and catches up as soon as it is shown again.
+  setInterval(function () { if (document.hidden) { return; } if (!jobsRunning()) { refreshJobs(); } refreshOverview(); }, 10000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { refreshJobs(); refreshOverview(); } });
   window.vttctlAdmin = { state: state, run: run, refreshJobs: refreshJobs, refreshOverview: refreshOverview, showTab: showTab };
 })();
 </script>

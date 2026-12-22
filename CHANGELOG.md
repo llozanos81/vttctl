@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- One change at a time: every command that changes the installation (CLI,
+  `/admin` job, scheduled unit) holds `~/.vttctl/vttctl.lock`; another one
+  started meanwhile stops at once and names the holder. Read-only commands
+  never wait. `self-update` hands the lock to the `refresh` it runs.
+
+### Changed
+
+- The `/admin` dashboard runs its Docker and status queries in parallel
+  (as fast as the slowest one) and stops refreshing while the browser tab
+  is hidden.
+- Passwords for `/admin` and `/backups` set with the CLI now need 15 to 128
+  characters, like the web page (NIST SP 800-63B). Existing passwords keep
+  working.
+- `vttctl cleanup <version>` refuses `DEFAULT_VER` and versions with a
+  container, before deleting anything (it used to delete the files and then
+  fail on the image). `cleanup --all` also stops the development instance.
+
+### Fixed
+
+- A second backup on the same day no longer replaces the first: it gets the
+  time in its name (`…-YYYYMMDD.HHMMSS.tar`).
+- A backup that would leave less than 1 GiB free is refused before
+  FoundryVTT is stopped.
+- The login lockout counts an IPv6 client's whole /64, so changing the
+  address inside it no longer resets the count.
+- Two `/admin` uploads finishing with the same name can no longer replace a
+  backup.
+- Listing backups no longer reopens archives without a manifest on every
+  dashboard refresh.
+
 ## [1.0.1] - 2026-12-21
 
 ### Changed

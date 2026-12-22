@@ -15,10 +15,12 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/llozanos81/vttctl/assets"
@@ -59,6 +61,34 @@ func Name(version string, day time.Time) string {
 	return fmt.Sprintf("foundry_userdata_%s-%s.tar", version, day.Format("20060102"))
 }
 
+// readManifest is ReadManifest, replaceable in tests.
+var readManifest = ReadManifest
+
+// manifestCache remembers what an archive without a sidecar holds, by
+// path, size and modification time, so listing does not decompress the
+// start of every archive each time.
+var manifestCache sync.Map // path -> cachedManifest
+
+type cachedManifest struct {
+	size int64
+	mod  time.Time
+	m    Manifest
+	ok   bool
+}
+
+func archiveManifest(path string, info fs.FileInfo) (Manifest, bool) {
+	if v, hit := manifestCache.Load(path); hit {
+		if c := v.(cachedManifest); c.size == info.Size() && c.mod.Equal(info.ModTime()) { //nolint:forcetypeassert // only cachedManifest is stored
+			return c.m, c.ok
+		}
+	}
+	m, ok, err := readManifest(path)
+	if err == nil { // a read error is retried next time
+		manifestCache.Store(path, cachedManifest{size: info.Size(), mod: info.ModTime(), m: m, ok: ok})
+	}
+	return m, ok
+}
+
 // List returns the archives in dir sorted by name.
 func List(dir string) ([]File, error) {
 	entries, err := os.ReadDir(dir)
@@ -82,7 +112,7 @@ func List(dir string) ([]File, error) {
 		f.MD5 = readSidecar(f.Path + ".md5")
 		if m, ok := readSidecarManifest(f.Path); ok {
 			f.Manifest = &m
-		} else if m, ok, _ := ReadManifest(f.Path); ok {
+		} else if m, ok := archiveManifest(f.Path, info); ok {
 			f.Manifest = &m
 		}
 		if f.Manifest != nil && f.Manifest.FoundryVersion != "" {

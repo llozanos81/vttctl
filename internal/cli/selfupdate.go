@@ -169,6 +169,9 @@ func (a *App) selfUpdate(ctx context.Context, o selfUpdateOpts) error {
 		return nil
 	}
 	a.Log.Infof("Applying vttctl %s (/admin reconnects in a moment) ...", newVersion)
+	// The new binary is in place: hand the installation lock to the
+	// refresh it runs, which takes the lock itself.
+	a.Close()
 	return a.Runner.Run(ctx, execx.Cmd{
 		Name: bin, Args: []string{"--home", a.Paths.Home, "refresh"},
 		Stdout: a.Stdout, Stderr: a.Stderr,
