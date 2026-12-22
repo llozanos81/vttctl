@@ -9,16 +9,24 @@ import (
 )
 
 // vendored holds third-party files served to the page from /admin/vendor/
-// (xterm.js for the terminal; see web/vendor/README.md for versions and
-// checksums). Nothing is loaded from other sites.
+// (xterm.js for the terminal, the Signika and Amiri fonts; see
+// web/vendor/README.md for versions and checksums). Nothing is loaded from
+// other sites.
 //
-//go:embed web/vendor/xterm.js web/vendor/xterm.css web/vendor/addon-fit.js
+//go:embed web/vendor/xterm.js web/vendor/xterm.css web/vendor/addon-fit.js web/vendor/*.woff2
 var vendored embed.FS
 
 var vendorTypes = map[string]string{
 	"xterm.js":     "text/javascript; charset=utf-8",
 	"addon-fit.js": "text/javascript; charset=utf-8",
 	"xterm.css":    "text/css; charset=utf-8",
+
+	"signika-latin-400-normal.woff2": "font/woff2",
+	"signika-latin-600-normal.woff2": "font/woff2",
+	"amiri-latin-400-normal.woff2":   "font/woff2",
+	"amiri-latin-700-normal.woff2":   "font/woff2",
+	"cinzel-latin-700-normal.woff2":  "font/woff2",
+	"fa-solid-900.woff2":             "font/woff2",
 }
 
 func (s *Server) vendor(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +42,9 @@ func (s *Server) vendor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", ct)
+	// Embedded in this binary: they change only with vttctl itself, so the
+	// browser keeps them for a day instead of fetching them on every load.
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	_, _ = w.Write(data) //nolint:gosec // a fixed, embedded file with its own Content-Type
 }
 

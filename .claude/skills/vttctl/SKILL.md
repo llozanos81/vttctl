@@ -59,6 +59,9 @@ another directory.
 | Fresh install | `curl … install.sh \| sh` → `vttctl validate` (wizard, offers HTTPS) → `vttctl download "<timed url>"` → `vttctl build` → `vttctl start` |
 | Upgrade vttctl | `vttctl self-update` (or `/admin` → Server, or re-run `install.sh` as the user, not sudo). Checksum (and cosign signature) checked, then `refresh`: managed files rewritten, `auth`/`agent`/nginx/Traefik recreated if changed, FoundryVTT keeps running |
 | Start at boot, clean shutdown | `vttctl service install [--auto-update]`; `vttctl service`; `vttctl system reboot` (asks; saves worlds first) |
+| "another vttctl command is changing this installation" | Another changing command (CLI, `/admin` job, timer) holds `~/.vttctl/vttctl.lock`; the message names it and its pid. Wait for it; never delete the lock file (the kernel releases it when the process ends). Read-only commands never wait |
+| Delete a version | `vttctl cleanup <ver>`: refused for `DEFAULT_VER` (run `vttctl default <other>` first) and for a version with a container (`vttctl clean` or switch versions). `--all` stops prod and dev first |
+| Same-day backups | Never replaced: the second gets the time (`…-YYYYMMDD.HHMMSS.tar`). A backup is refused before stopping FoundryVTT if it would leave < 1 GiB free |
 | Players can't connect | `vttctl troubleshoot [--screenshot]` (or `/admin` → Troubleshoot): reports the first failing layer with a hint |
 | Cloudflare proxy serves HTTPS | `vttctl traefik setup --mode cloudflare --port 80` → Cloudflare SSL "Flexible"; `vttctl cloudflare update` refreshes the allowed ranges |
 | Disable HTTPS | `vttctl traefik setup --mode off` (`--https` if another proxy still serves HTTPS) |
@@ -118,11 +121,11 @@ Logins:
 
 - **Separate logins.** `/admin` and `/backups` have their own, user
   `admin`, stored as `nginx/auth/*.htpasswd` with mode 0600.
-- **Lockout.** The `auth` service locks an address out after 5 failures:
+- **Lockout.** The `auth` service locks an address (IPv6: its /64) out after 5 failures:
   1 minute, doubling up to 1 hour. Meanwhile even the right password gets
   429. `vttctl restart` clears all lockouts.
 - **Passwords never in argv or logs.**
-  - Chosen in the web: at least 15 characters, sent with
+  - Chosen in the web or the CLI: 15 to 128 characters, sent with
     `--password-file` (a private file deleted after reading).
   - Generated: shown once on the page.
   - On the CLI: `--reset` prints only the password on stdout.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"unicode/utf8"
 )
 
 const cryptAlphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -120,13 +121,33 @@ func RandomString(n int, alphabet string) (string, error) {
 	return b.String(), nil
 }
 
+// MinPassword and MaxPassword bound the length, in characters, of the
+// /admin and /backups passwords. 15 is NIST SP 800-63B's minimum for a
+// password that is the only factor.
+const (
+	MinPassword = 15
+	MaxPassword = 128
+)
+
+// CheckPassword is the one rule for new /admin and /backups passwords,
+// set from the CLI or the web: 15 to 128 characters on one line.
+func CheckPassword(pw string) error {
+	if n := utf8.RuneCountInString(pw); n < MinPassword || n > MaxPassword {
+		return fmt.Errorf("the password must have %d to %d characters (a passphrase of several words is easiest to remember)", MinPassword, MaxPassword)
+	}
+	if strings.ContainsAny(pw, "\r\n\x00") {
+		return errors.New("the password must be on one line")
+	}
+	return nil
+}
+
 // HtpasswdLine returns "user:$6$..." for an nginx user file.
 func HtpasswdLine(user, password string) (string, error) {
 	if user == "" || strings.ContainsAny(user, ":\n") {
 		return "", errors.New("user name must be non-empty and contain no ':'")
 	}
-	if len(password) < 8 {
-		return "", errors.New("password must have at least 8 characters")
+	if err := CheckPassword(password); err != nil {
+		return "", err
 	}
 	salt, err := RandomString(16, cryptAlphabet)
 	if err != nil {

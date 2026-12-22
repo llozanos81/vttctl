@@ -451,3 +451,48 @@ func TestNewAppHTTPClientHasHeaderTimeout(t *testing.T) {
 		t.Error("the proxy settings (HTTPS_PROXY) must still apply")
 	}
 }
+
+// slowRunner makes every docker command take d, like the real CLI.
+type slowRunner struct {
+	execx.Runner
+	d time.Duration
+}
+
+func (s slowRunner) Run(ctx context.Context, c execx.Cmd) error {
+	time.Sleep(s.d)
+	return s.Runner.Run(ctx, c)
+}
+
+func (s slowRunner) Output(ctx context.Context, c execx.Cmd) ([]byte, error) {
+	time.Sleep(s.d)
+	return s.Runner.Output(ctx, c)
+}
+
+// The dashboard refreshes every 10 seconds: its independent Docker
+// queries must run together, not one after another.
+func TestOverviewQueriesRunConcurrently(t *testing.T) {
+	h := newHarness(t)
+	h.writeEnv(t, "DEFAULT_VER=13.351\n")
+	const d = 100 * time.Millisecond
+	h.app.Runner = slowRunner{Runner: h.fake, d: d}
+	if err := h.run("version"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(h.fake.Calls)
+	start := time.Now()
+	if _, err := h.app.overview(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	n := 0
+	for _, c := range h.fake.Commands()[before:] {
+		if strings.HasPrefix(c, "docker ") {
+			n++
+		}
+	}
+	// Sequential would take n*d; allow two rounds (traefik detection is
+	// ps then inspect) plus slack.
+	if n < 3 || elapsed > 3*d+150*time.Millisecond {
+		t.Errorf("%d docker commands took %s (sequential: %s)", n, elapsed, time.Duration(n)*d)
+	}
+}

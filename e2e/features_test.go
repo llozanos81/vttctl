@@ -5,6 +5,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -33,7 +34,11 @@ type terminalStream struct {
 
 func (e *env) openTerminalStream(id string) *terminalStream {
 	e.t.Helper()
-	req, err := http.NewRequest(http.MethodGet, e.url("/admin/api/terminals/"+id+"/stream"), nil)
+	// The stream stays open while the test reads it; the deadline only
+	// stops a hung server from blocking the run.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	e.t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.url("/admin/api/terminals/"+id+"/stream"), nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -271,7 +276,7 @@ func (e *env) devWorkflow(t *testing.T, version string) {
 	deadline := time.Now().Add(4 * time.Minute)
 	for time.Now().Before(deadline) {
 		devApp = strings.TrimSpace(e.mustDocker("ps", "-q", "--filter", "label=com.docker.compose.project=foundryvtt_dev", "--filter", "label=com.docker.compose.service=app"))
-		r, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/status", e.devPort))
+		r, err := (&http.Client{Timeout: 10 * time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/api/status", e.devPort))
 		if err == nil {
 			r.Body.Close()
 			if r.StatusCode == 200 && devApp != "" {
@@ -310,7 +315,7 @@ func (e *env) selfUpdateFromMirror(t *testing.T) {
 	build := exec.Command("go", "build", "-o", filepath.Join(mirror, asset), "-ldflags", "-X main.version=v9.9.9", "./cmd/vttctl")
 	build.Dir = repoRoot(t)
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
+	if out, err := combined(buildTimeout, t.Logf, build); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	b, _ := os.ReadFile(filepath.Join(mirror, asset))
@@ -330,7 +335,7 @@ func (e *env) selfUpdateFromMirror(t *testing.T) {
 	run := func(url string, args ...string) (string, error) {
 		cmd := exec.Command(e.bin, append([]string{"--home", e.home, "self-update", "--verify", "skip"}, args...)...)
 		cmd.Env = append(e.environ(), "VTTCTL_DOWNLOAD_URL="+url)
-		out, err := cmd.CombinedOutput()
+		out, err := combined(scriptTimeout, t.Logf, cmd)
 		return string(out), err
 	}
 	if out, err := run(badSrv.URL, "--force"); err == nil || !strings.Contains(strings.ToLower(out), "checksum") {

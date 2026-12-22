@@ -49,11 +49,19 @@ jobs:
           args: --build-tags=e2e,integration
 
   e2e:
-    # Full install / upgrade chain (fake releases v9-v13) / backups / /admin
-    # in Docker-in-Docker, plus the /admin page driven in jsdom.
+    # End-to-end in Docker-in-Docker, split into groups that run in
+    # parallel (Makefile e2e-*): every supported distribution; the install
+    # and upgrade chain (fake releases), CLI, the /admin page driven in
+    # Chromium (Playwright) and logins; the /admin features and Traefik.
+    # Each TestEndToEnd group starts from its own base install.
+    name: e2e (${{ matrix.group }})
     needs: [test]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [distros, core, features]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -64,12 +72,28 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - name: Install jsdom
-        run: mkdir -p "$RUNNER_TEMP/jsdom" && npm install --prefix "$RUNNER_TEMP/jsdom" --no-audit --no-fund jsdom@26
-      - name: End-to-end tests
+      - name: Install Playwright and Chromium
+        if: matrix.group == 'core'
         env:
-          VTTCTL_E2E_JSDOM: ${{ runner.temp }}/jsdom
-        run: make e2e
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/playwright/browsers
+        run: |
+          mkdir -p "$RUNNER_TEMP/playwright"
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-audit --no-fund playwright@1.66.1
+          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - name: End-to-end tests (${{ matrix.group }})
+        env:
+          VTTCTL_E2E_PLAYWRIGHT: ${{ matrix.group == 'core' && format('{0}/playwright', runner.temp) || '' }}
+          VTTCTL_E2E_SCREENS: ${{ runner.temp }}/screens
+          GROUP: ${{ matrix.group }}
+        run: make "e2e-$GROUP"
+      - name: Keep the /admin screenshots
+        if: always() && matrix.group == 'core'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: admin-screenshots
+          path: ${{ runner.temp }}/screens/
+          if-no-files-found: ignore
+          retention-days: 14
 
   build:
     needs: [test, lint, e2e]

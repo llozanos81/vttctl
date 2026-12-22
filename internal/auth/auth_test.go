@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -32,7 +33,7 @@ func (c *clock) add(d time.Duration) {
 func newServer(t *testing.T) (*Server, *clock, string) {
 	t.Helper()
 	dir := t.TempDir()
-	line, err := backup.HtpasswdLine("admin", "correct-horse")
+	line, err := backup.HtpasswdLine("admin", "correct-horse-battery")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,10 +73,10 @@ func TestLoginAndChallenge(t *testing.T) {
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("WWW-Authenticate"), `realm="VTTctl admin"`) {
 		t.Fatalf("no credentials: %d %v", w.Code, w.Header())
 	}
-	if w := do(t, h, "203.0.113.1", basic("admin", "correct-horse")); w.Code != http.StatusNoContent {
+	if w := do(t, h, "203.0.113.1", basic("admin", "correct-horse-battery")); w.Code != http.StatusNoContent {
 		t.Fatalf("good login: %d", w.Code)
 	}
-	if w := do(t, h, "203.0.113.1", basic("nobody", "correct-horse")); w.Code != http.StatusUnauthorized {
+	if w := do(t, h, "203.0.113.1", basic("nobody", "correct-horse-battery")); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown user: %d", w.Code)
 	}
 	r := httptest.NewRequest(http.MethodGet, "/auth/other", nil)
@@ -101,11 +102,11 @@ func TestLockoutGrowsAndBlocksCorrectPassword(t *testing.T) {
 		t.Fatalf("5th failure: %d Retry-After=%q", w.Code, w.Header().Get("Retry-After"))
 	}
 	// Even the right password is refused while locked out.
-	if w := do(t, h, ip, basic("admin", "correct-horse")); w.Code != http.StatusForbidden {
+	if w := do(t, h, ip, basic("admin", "correct-horse-battery")); w.Code != http.StatusForbidden {
 		t.Fatalf("locked out, good password: %d", w.Code)
 	}
 	// Other clients are not affected.
-	if w := do(t, h, "198.51.100.2", basic("admin", "correct-horse")); w.Code != http.StatusNoContent {
+	if w := do(t, h, "198.51.100.2", basic("admin", "correct-horse-battery")); w.Code != http.StatusNoContent {
 		t.Fatalf("other client: %d", w.Code)
 	}
 	clk.add(61 * time.Second)
@@ -113,7 +114,7 @@ func TestLockoutGrowsAndBlocksCorrectPassword(t *testing.T) {
 		t.Fatalf("6th failure doubles: %d %q", w.Code, w.Header().Get("Retry-After"))
 	}
 	clk.add(121 * time.Second)
-	if w := do(t, h, ip, basic("admin", "correct-horse")); w.Code != http.StatusNoContent {
+	if w := do(t, h, ip, basic("admin", "correct-horse-battery")); w.Code != http.StatusNoContent {
 		t.Fatalf("after lockout, good password: %d", w.Code)
 	}
 	// Success resets the counter.
@@ -172,19 +173,19 @@ func TestParallelGuessesCannotRacePastTheLimit(t *testing.T) {
 func TestPasswordChangeAppliesAtOnce(t *testing.T) {
 	s, _, file := newServer(t)
 	h := s.Handler()
-	if w := do(t, h, "203.0.113.3", basic("admin", "correct-horse")); w.Code != http.StatusNoContent {
+	if w := do(t, h, "203.0.113.3", basic("admin", "correct-horse-battery")); w.Code != http.StatusNoContent {
 		t.Fatal(w.Code)
 	}
-	line, _ := backup.HtpasswdLine("admin", "new-password-1")
+	line, _ := backup.HtpasswdLine("admin", "new-password-12345")
 	if err := os.WriteFile(file, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Force a different mtime on file systems with coarse timestamps.
 	_ = os.Chtimes(file, time.Now().Add(time.Minute), time.Now().Add(time.Minute))
-	if w := do(t, h, "203.0.113.3", basic("admin", "correct-horse")); w.Code != http.StatusUnauthorized {
+	if w := do(t, h, "203.0.113.3", basic("admin", "correct-horse-battery")); w.Code != http.StatusUnauthorized {
 		t.Fatalf("old password still accepted: %d", w.Code)
 	}
-	if w := do(t, h, "203.0.113.3", basic("admin", "new-password-1")); w.Code != http.StatusNoContent {
+	if w := do(t, h, "203.0.113.3", basic("admin", "new-password-12345")); w.Code != http.StatusNoContent {
 		t.Fatalf("new password: %d", w.Code)
 	}
 }
@@ -274,11 +275,38 @@ func TestAnyMethod(t *testing.T) {
 	for _, m := range []string{http.MethodPut, http.MethodHead, http.MethodPost} {
 		r := httptest.NewRequest(m, "/auth/admin", nil)
 		r.Header.Set("X-Real-IP", "203.0.113.20")
-		r.Header.Set("Authorization", basic("admin", "correct-horse"))
+		r.Header.Set("Authorization", basic("admin", "correct-horse-battery"))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusNoContent {
 			t.Errorf("%s: %d", m, w.Code)
 		}
+	}
+}
+
+// Anyone with IPv6 controls at least a /64: changing the address inside
+// it must not reset the lockout.
+func TestIPv6LockoutCoversTheSlash64(t *testing.T) {
+	s, _, _ := newServer(t)
+	h := s.Handler()
+	for i := 1; i <= 5; i++ {
+		ip := fmt.Sprintf("2001:db8:1:2::%x", i) // a new address each time
+		do(t, h, ip, basic("admin", fmt.Sprintf("guess%d", i)))
+	}
+	if w := do(t, h, "2001:db8:1:2:ffff::1", basic("admin", "correct-horse-battery")); w.Code != http.StatusForbidden {
+		t.Fatalf("same /64 after 5 failures: %d, want 403", w.Code)
+	}
+	if w := do(t, h, "2001:db8:1:3::1", basic("admin", "correct-horse-battery")); w.Code != http.StatusNoContent {
+		t.Fatalf("another /64: %d", w.Code)
+	}
+	// IPv4 (also written as IPv4-mapped IPv6) keeps one address per client.
+	for i := 1; i <= 5; i++ {
+		do(t, h, "::ffff:198.51.100.7", basic("admin", fmt.Sprintf("guess%d", i)))
+	}
+	if w := do(t, h, "198.51.100.7", basic("admin", "correct-horse-battery")); w.Code != http.StatusForbidden {
+		t.Fatalf("mapped IPv4 lockout: %d", w.Code)
+	}
+	if w := do(t, h, "198.51.100.8", basic("admin", "correct-horse-battery")); w.Code != http.StatusNoContent {
+		t.Fatalf("neighbour IPv4: %d", w.Code)
 	}
 }

@@ -51,6 +51,7 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) run(args ...string) error {
 	root := NewRootCmd(h.app)
 	root.SetArgs(append([]string{"--home", h.home}, args...))
+	defer h.app.Close()
 	return root.ExecuteContext(context.Background())
 }
 

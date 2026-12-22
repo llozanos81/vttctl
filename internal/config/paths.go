@@ -117,6 +117,10 @@ func (p Paths) AgentBinaryVersion() string { return p.join("bin", "vttctl.versio
 // /admin jobs (jobs/<id>.log).
 func (p Paths) Logs() string { return p.join("logs") }
 
+// LockFile is taken by every vttctl command that changes the installation
+// (internal/lock).
+func (p Paths) LockFile() string { return p.join("vttctl.lock") }
+
 // LogFile is the log every vttctl command appends to.
 func (p Paths) LogFile() string { return p.join("logs", "vttctl.log") }
 

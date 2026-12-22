@@ -194,6 +194,21 @@ func (s *Server) ClientAddr(r *http.Request) string {
 	return peer.String()
 }
 
+// clientKey is the unit the lockout counts failures for: one IPv4
+// address, or the /64 network of an IPv6 address, since every IPv6 client
+// can pick any address in at least a /64.
+func clientKey(addr string) string {
+	a, err := netip.ParseAddr(addr)
+	if err != nil || !a.Is6() {
+		return addr
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return addr
+	}
+	return p.String()
+}
+
 func (s *Server) trusted(a netip.Addr) bool {
 	for _, p := range s.TrustedProxies {
 		if p.Contains(a) {
@@ -265,7 +280,7 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	addr := s.ClientAddr(r)
+	addr := clientKey(s.ClientAddr(r))
 	now := s.now()
 
 	s.mu.Lock()

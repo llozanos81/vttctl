@@ -376,6 +376,14 @@ version. User data (the Docker volume) and backups are never touched.`,
 				if err := a.Docker.Compose(ctx, false, "down", "--remove-orphans"); err != nil {
 					return err
 				}
+				if id, _ := a.Docker.Container(ctx, docker.DevProject, docker.AppService); id != "" {
+					if err := a.Docker.Compose(ctx, true, "down", "--remove-orphans"); err != nil {
+						return err
+					}
+				}
+				if err := a.checkRemovable(ctx, versions, false); err != nil {
+					return err
+				}
 				for _, v := range versions {
 					if err := a.removeVersion(ctx, v); err != nil {
 						return err
@@ -388,11 +396,10 @@ version. User data (the Docker volume) and backups are never touched.`,
 			if err != nil {
 				return err
 			}
-			q := fmt.Sprintf("Delete the zip, extracted files and image of FoundryVTT %s?", v)
-			if v == a.Cfg.DefaultVer {
-				q = fmt.Sprintf("%s is DEFAULT_VER and `start` will fail until you pick another. %s", v, q)
+			if err := a.checkRemovable(ctx, []string{v}, true); err != nil {
+				return err
 			}
-			if err := confirmOrCancel(a.Prompt, q); err != nil {
+			if err := confirmOrCancel(a.Prompt, fmt.Sprintf("Delete the zip, extracted files and image of FoundryVTT %s?", v)); err != nil {
 				return err
 			}
 			if err := a.removeVersion(ctx, v); err != nil {
@@ -433,6 +440,21 @@ func (a *App) knownVersions(ctx context.Context) ([]string, error) {
 	}
 	foundry.Sort(out)
 	return out, nil
+}
+
+// checkRemovable refuses, before anything is deleted, versions that a
+// container uses and, for a single deletion, DEFAULT_VER (`start` would
+// fail; /admin always confirms with --yes, so a warning is not enough).
+func (a *App) checkRemovable(ctx context.Context, versions []string, single bool) error {
+	for _, v := range versions {
+		if single && v == a.Cfg.DefaultVer {
+			return fmt.Errorf("FoundryVTT %s is DEFAULT_VER: make another version the default first (vttctl default <version>)", v)
+		}
+		if a.Docker.ImageInUse(ctx, docker.Image(v)) {
+			return fmt.Errorf("FoundryVTT %s is in use by a container (running or stopped): switch versions, or remove the containers with `vttctl clean`, first", v)
+		}
+	}
+	return nil
 }
 
 func (a *App) removeVersion(ctx context.Context, v string) error {

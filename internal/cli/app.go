@@ -29,6 +29,7 @@ import (
 	"github.com/llozanos81/vttctl/internal/execx"
 	"github.com/llozanos81/vttctl/internal/foundry"
 	"github.com/llozanos81/vttctl/internal/home"
+	"github.com/llozanos81/vttctl/internal/lock"
 	"github.com/llozanos81/vttctl/internal/logx"
 	"github.com/llozanos81/vttctl/internal/prompt"
 	"github.com/llozanos81/vttctl/internal/selfupdate"
@@ -42,6 +43,9 @@ const needsEnv = "vttctl/needs-env"
 // App carries the dependencies shared by all commands. Tests replace the
 // Runner, HTTP client, streams and clock.
 type App struct {
+	// lock is held while a command that changes the installation runs.
+	lock *lock.Lock
+
 	Runner execx.Runner
 	HTTP   *http.Client
 	Stdin  io.Reader
@@ -178,7 +182,11 @@ func (a *App) setup(cmd *cobra.Command, _ []string) error {
 	if logFile == nil {
 		logFile = logx.NewFile(a.Paths.LogFile())
 	}
-	a.Log.WithFile(logFile, strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()+" "))
+	name := strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()+" ")
+	a.Log.WithFile(logFile, name)
+	if err := a.takeLock(name); err != nil {
+		return err
+	}
 	a.Prompt = prompt.New(a.Stdin, a.Stderr, a.yes)
 	a.Cfg, a.cfgErr = config.Load(a.Paths.Env())
 	if a.cfgErr != nil && cmd.Annotations[needsEnv] == "true" {
@@ -189,6 +197,44 @@ func (a *App) setup(cmd *cobra.Command, _ []string) error {
 	}
 	a.newDocker()
 	return nil
+}
+
+// readOnly lists the commands that only read, so they run while another
+// command changes the installation. Every other command takes the lock:
+// a new command is serialised unless it is added here.
+var readOnly = map[string]bool{
+	"admin": true, "attach": true, "backup inspect": true, "backup list": true,
+	"cloudflare": true, "config": true, "dev": true, "dev diff": true,
+	"diag": true, "docs": true, "info": true, "logs": true, "monitor": true,
+	"serve": true, "serve-auth": true, "service": true, "status": true,
+	"system": true, "traefik": true, "troubleshoot": true, "version": true,
+	"web": true,
+}
+
+// takeLock serialises commands that change the installation (see
+// internal/lock). The holder is described by the command name only:
+// arguments may be secrets, like a timed download URL.
+func (a *App) takeLock(name string) error {
+	a.Close()
+	first, _, _ := strings.Cut(name, " ")
+	if readOnly[name] || name == "" || first == "help" || first == "completion" || strings.HasPrefix(first, "__complete") {
+		return nil
+	}
+	if _, err := os.Stat(a.Paths.Home); err != nil {
+		return nil //nolint:nilerr // nothing installed yet: nothing to protect
+	}
+	l, err := lock.Acquire(a.Paths.LockFile(), "vttctl "+name)
+	if err != nil {
+		return err
+	}
+	a.lock = l
+	return nil
+}
+
+// Close releases what the last command held. main calls it before exiting.
+func (a *App) Close() {
+	a.lock.Release()
+	a.lock = nil
 }
 
 func (a *App) newDocker() {

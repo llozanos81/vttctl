@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -232,9 +233,21 @@ func (s *Server) uploadComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := os.Rename(partial, final); err != nil { //nolint:gosec // ValidName-checked base names
-		writeError(w, http.StatusInternalServerError, err)
+	// Link, unlike Rename, fails if another upload or a backup created the
+	// name meanwhile: an existing backup is never replaced.
+	// File systems without hard links (CIFS, some FUSE) fall back to
+	// Rename after the exists check above.
+	switch err := os.Link(partial, final); { //nolint:gosec // ValidName-checked base names
+	case err == nil:
+		_ = os.Remove(partial)
+	case errors.Is(err, fs.ErrExist):
+		writeError(w, http.StatusConflict, fmt.Errorf("%s already exists", name))
 		return
+	default:
+		if err := os.Rename(partial, final); err != nil { //nolint:gosec // ValidName-checked base names
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	_ = os.Remove(s.statePath(name))
 	sum := hex.EncodeToString(h.Sum(nil))

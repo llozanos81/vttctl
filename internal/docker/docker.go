@@ -279,6 +279,13 @@ func (c *Client) ImageExists(ctx context.Context, ref string) bool {
 	return c.succeeds(ctx, "image", "inspect", "--format", "{{.Id}}", ref)
 }
 
+// ImageInUse reports whether a container (running or stopped) was created
+// from ref: such an image cannot be removed.
+func (c *Client) ImageInUse(ctx context.Context, ref string) bool {
+	out, err := c.Runner.Output(ctx, c.docker("ps", "-aq", "--filter", "ancestor="+ref))
+	return err == nil && strings.TrimSpace(string(out)) != ""
+}
+
 // ImageVersions lists the tags of local foundryvtt images, sorted.
 func (c *Client) ImageVersions(ctx context.Context) ([]string, error) {
 	out, err := c.Runner.Output(ctx, execx.Cmd{Name: "docker", Args: []string{

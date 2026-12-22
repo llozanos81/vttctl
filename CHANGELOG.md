@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
+### Added
+
+- One change at a time: every command that changes the installation (CLI,
+  `/admin` job, scheduled unit) holds `~/.vttctl/vttctl.lock`; another one
+  started meanwhile stops at once and names the holder. Read-only commands
+  never wait. `self-update` hands the lock to the `refresh` it runs.
+
+### Changed
+
+- `/admin` has the look of foundryvtt.com: dark cool surfaces, parchment
+  text, amber and brick-red accents, Signika and Amiri fonts, Cinzel for
+  the title and Font Awesome Free icons on the tabs (free stand-ins for the
+  site's commercial Modesto Condensed and Font Awesome Pro; SIL OFL,
+  embedded in the binary; the page still loads nothing from other sites).
+- The `/admin` dashboard runs its Docker and status queries in parallel
+  (as fast as the slowest one) and stops refreshing while the browser tab
+  is hidden.
+- Passwords for `/admin` and `/backups` set with the CLI now need 15 to 128
+  characters, like the web page (NIST SP 800-63B). Existing passwords keep
+  working.
+- `vttctl cleanup <version>` refuses `DEFAULT_VER` and versions with a
+  container, before deleting anything (it used to delete the files and then
+  fail on the image). `cleanup --all` also stops the development instance.
+
+### Fixed
+
+- A second backup on the same day no longer replaces the first: it gets the
+  time in its name (`…-YYYYMMDD.HHMMSS.tar`).
+- A backup that would leave less than 1 GiB free is refused before
+  FoundryVTT is stopped.
+- The login lockout counts an IPv6 client's whole /64, so changing the
+  address inside it no longer resets the count.
+- Two `/admin` uploads finishing with the same name can no longer replace a
+  backup.
+- Listing backups no longer reopens archives without a manifest on every
+  dashboard refresh.
+
+### Tests
+
+- The e2e suite runs in groups: `make e2e-distros`, `e2e-core` and
+  `e2e-features` (parallel CI jobs), or any `E2E_RUN` pattern. Every
+  `TestEndToEnd` group starts from its own base install, so a failing one
+  can be rerun alone. `make e2e-bg` runs the suite detached from the
+  session that started it, with `make e2e-status` and a bounded
+  `make e2e-wait`.
+- The `/admin` page is tested in a real Chromium with Playwright instead of
+  jsdom: CSP violations, uncaught errors and fonts are checked, and a
+  screenshot of every tab is kept (a CI artifact).
+- The end-to-end suite cannot hang: every command has a deadline, long ones
+  report progress, and interrupted runs clean up their Docker-in-Docker
+  daemon (a killed run is cleaned up by the next one).
+
 ## [1.0.1] - 2026-12-21
 
 ### Changed

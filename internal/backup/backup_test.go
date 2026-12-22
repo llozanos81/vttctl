@@ -363,13 +363,53 @@ func TestSHA512Crypt(t *testing.T) {
 			t.Errorf("%q/%q:\n got %s\nwant %s", tc.pw, tc.salt, got, tc.want)
 		}
 	}
-	line, err := HtpasswdLine("admin", "correct horse")
+	line, err := HtpasswdLine("admin", "correct horse battery")
 	if err != nil || !strings.HasPrefix(line, "admin:$6$") || !strings.HasSuffix(line, "\n") {
 		t.Errorf("%q %v", line, err)
 	}
-	for _, bad := range [][2]string{{"", "password1"}, {"a:b", "password1"}, {"admin", "short"}} {
+	long := strings.Repeat("x", 129)
+	for _, bad := range [][2]string{{"", "password1-long-enough"}, {"a:b", "password1-long-enough"}, {"admin", "short"},
+		{"admin", "fourteen-chars"}, {"admin", long}, {"admin", "two\nlines-long-enough"}} {
 		if _, err := HtpasswdLine(bad[0], bad[1]); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
+	}
+	// The minimum counts characters, not bytes; the same rule as /admin.
+	if err := CheckPassword("ñandú-ñandú-ñan"); err != nil {
+		t.Errorf("15 characters refused: %v", err)
+	}
+	if err := CheckPassword("ñandú-ñandú-ña"); err == nil {
+		t.Error("14 characters (more bytes) accepted")
+	}
+}
+
+// The dashboard lists backups every 10 seconds: an archive without a
+// manifest is opened once, not on every listing, until it changes.
+func TestListReadsEachArchiveOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "foundry_userdata_13.351-20260101.tar")
+	if err := os.WriteFile(path, []byte("not a vttctl archive"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	orig := readManifest
+	readManifest = func(p string) (Manifest, bool, error) { reads++; return orig(p) }
+	t.Cleanup(func() { readManifest = orig })
+	for range 3 {
+		if _, err := List(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reads != 1 {
+		t.Errorf("archive read %d times in 3 listings", reads)
+	}
+	if err := os.WriteFile(path, []byte("replaced by a bigger archive"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := List(dir); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Errorf("changed archive not read again: %d reads", reads)
 	}
 }

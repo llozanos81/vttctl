@@ -1,16 +1,20 @@
-// Drives the real /admin page in jsdom: dashboard, an action, a resumable
-// upload with pause/resume, and a restore from the backups table.
-// Env: JSDOM_DIR (dir with node_modules/jsdom), ADMIN_URL, ADMIN_PW,
-// BACKUPS_PW, WORK.
-const { JSDOM } = require(process.env.JSDOM_DIR + "/node_modules/jsdom");
+// Drives the real /admin page in Chromium with Playwright, the way a user
+// does: log in, run an action, upload a backup with pause and resume,
+// restore it, and visit every tab. A real browser also checks what jsdom
+// could not: the CSP, the fonts and the layout (a screenshot per tab).
+//
+// Env: PLAYWRIGHT_DIR (dir with node_modules/playwright; browsers in
+// $PLAYWRIGHT_DIR/browsers unless PLAYWRIGHT_BROWSERS_PATH is set),
+// ADMIN_URL, ADMIN_PW, BACKUPS_PW, WORK (scratch files), SCREENS
+// (screenshot directory, default $WORK/screens).
+const fs = require("fs");
+const path = require("path");
+process.env.PLAYWRIGHT_BROWSERS_PATH ||= path.join(process.env.PLAYWRIGHT_DIR, "browsers");
+const { chromium } = require(path.join(process.env.PLAYWRIGHT_DIR, "node_modules", "playwright"));
+
 const base = process.env.ADMIN_URL;
-const auth = "Basic " + Buffer.from("admin:" + process.env.ADMIN_PW).toString("base64");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, what, ms = 300000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { try { const v = fn(); if (v) return v; } catch (e) { /* not yet */ } await sleep(150); }
-  throw new Error("timeout waiting for " + what);
-}
+const screens = process.env.SCREENS || path.join(process.env.WORK, "screens");
+
 function tarWithWorld(world, size) {
   // Minimal ustar archive: source/Data/worlds/<world>/blob.bin
   const header = (name, len, type) => {
@@ -32,159 +36,215 @@ function tarWithWorld(world, size) {
 }
 
 (async () => {
-  const html = await (await fetch(base, { headers: { Authorization: auth } })).text();
-  const dom = new JSDOM(html, {
-    url: base, runScripts: "dangerously", pretendToBeVisual: true,
-    beforeParse(w) {
-      w.fetch = (u, o = {}) => fetch(new URL(u, base), { ...o, headers: { ...(o.headers || {}), Authorization: auth } });
-      const open = w.XMLHttpRequest.prototype.open, send = w.XMLHttpRequest.prototype.send;
-      w.XMLHttpRequest.prototype.open = function (...a) { this.__url = a[1]; open.apply(this, a); this.setRequestHeader("Authorization", auth); };
-      // Press Pause while the second chunk is in flight (deterministic,
-      // unlike racing a fast local upload).
-      w.XMLHttpRequest.prototype.send = function (...a) {
-        send.apply(this, a);
-        if (w.__pauseOnSecondChunk && /offset=[1-9]/.test(this.__url)) { w.__pauseOnSecondChunk = false; w.document.getElementById("up-pause").click(); }
-      };
-      // The page must not use the browser's blocking dialogs.
-      w.prompt = w.confirm = w.alert = (m) => { throw new Error("native dialog used: " + m); };
-    },
+  fs.mkdirSync(screens, { recursive: true });
+  const browser = await chromium.launch();
+  const context = await browser.newContext({
+    // send: "always" puts the credentials on every request instead of
+    // answering nginx's 401: routed (intercepted) requests, such as the
+    // upload chunks below, do not get the challenge retried.
+    httpCredentials: { username: "admin", password: process.env.ADMIN_PW, origin: new URL(base).origin, send: "always" },
+    viewport: { width: 1400, height: 950 },
   });
-  const w = dom.window, d = w.document, $ = (id) => d.getElementById(id);
-  const type = (input, value) => { input.value = value; input.dispatchEvent(new w.Event("input")); };
-  const click = (label) => [...d.querySelectorAll("button")].find((b) => b.textContent === label).click();
+  const page = await context.newPage();
+  page.setDefaultTimeout(60000);
 
-  await until(() => /running/.test($("hdr-status").textContent), "dashboard status");
-  console.log("header:", $("hdr-status").textContent, "|", $("hdr-version").textContent);
-  await until(() => d.querySelectorAll("#action-groups .card").length >= 4, "action cards");
-  console.log("action groups:", [...d.querySelectorAll("#action-groups h3")].map((h) => h.textContent).join(", "));
-  console.log("settings fields:", d.querySelectorAll("#settings-form [name]").length);
+  // Problems only a real browser shows.
+  const problems = [];
+  page.on("pageerror", (e) => problems.push("uncaught: " + e.message));
+  page.on("console", (m) => { if (/Content.Security.Policy/i.test(m.text())) problems.push("CSP: " + m.text()); });
+  page.on("dialog", (d) => { problems.push("native dialog used: " + d.message()); d.dismiss().catch(() => {}); });
 
-  // An action from the Actions tab shows up in Jobs with its log.
-  click("FoundryVTT status");
-  await until(() => /FoundryVTT status — done/.test($("log-title").textContent), "info job");
-  console.log("job log:", $("log").textContent.trim().split("\n").pop());
+  // waitFor polls fn in the page until it returns something truthy.
+  const waitFor = async (fn, what, ms = 300000, arg) => {
+    try { return await page.waitForFunction(fn, arg, { timeout: ms, polling: 150 }); }
+    catch (e) {
+      // Say what the page shows instead, and keep a picture of it.
+      const shown = await page.evaluate(() => {
+        const tab = document.querySelector("section.tab.on");
+        return (tab ? tab.innerText : document.body.innerText).replace(/\s+/g, " ").slice(0, 800);
+      }).catch((err) => "? (" + err.message.split("\n")[0] + ")");
+      await page.screenshot({ path: path.join(screens, "timeout.png"), fullPage: true }).catch(() => {});
+      throw new Error("timeout waiting for " + what + "; the page shows: " + shown);
+    }
+  };
+  const text = (sel) => page.locator(sel).first().textContent();
+  const button = (scope, name) => page.locator(scope).getByRole("button", { name, exact: true }).first();
+  let shot = 0;
+  const snap = (name) => page.screenshot({ path: path.join(screens, `${String(++shot).padStart(2, "0")}-${name}.png`), fullPage: true });
+  const tab = async (name) => {
+    await page.click(`#tabs button[data-tab=${name}]`);
+    await page.waitForTimeout(300);
+    await snap(name);
+  };
+  const modalOpen = (what) => waitFor(() => document.getElementById("modal").className.includes("on"), what);
 
-  // Upload two chunks (64 MiB + rest) with a pause in between.
-  const name = "jsdom_upload.tar";
-  const buf = tarWithWorld("jsdom", 70 * 1024 * 1024);
-  const file = new w.File([buf], name);
-  const input = $("up-file");
-  Object.defineProperty(input, "files", { value: [file], configurable: true });
-  input.dispatchEvent(new w.Event("change"));
-  w.__pauseOnSecondChunk = true;
-  $("up-start").click();
-  await until(() => /^Paused/.test($("up-status").textContent), "pause");
-  console.log("paused:", $("up-status").textContent);
-  input.dispatchEvent(new w.Event("change"));
-  await until(() => /partial upload/.test($("up-status").textContent), "resume hint");
-  $("up-start").click();
-  await until(() => /^Uploaded/.test($("up-status").textContent), "upload");
-  console.log("uploaded:", $("up-status").textContent);
+  await page.goto(base);
+  await waitFor(() => /running/.test(document.getElementById("hdr-status").textContent), "dashboard status");
+  console.log("header:", await text("#hdr-status"), "|", await text("#hdr-version"));
+  await tab("dash");
+
+  // The page's own fonts are loaded from /admin/vendor/.
+  const fonts = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, ""));
+  });
+  for (const want of ["Signika", "Amiri", "Cinzel", "Font Awesome Free"]) {
+    if (!fonts.includes(want)) throw new Error(want + " not loaded: " + fonts);
+  }
+  console.log("fonts:", [...new Set(fonts)].join(", "));
+
+  // An action from "All commands" shows up in Jobs with its log.
+  await tab("actions");
+  await waitFor(() => document.querySelectorAll("#action-groups .card").length >= 4, "action cards");
+  console.log("action groups:", (await page.locator("#action-groups h3").allTextContents()).join(", "));
+  await button("#tab-actions", "FoundryVTT status").click();
+  await waitFor(() => /FoundryVTT status — done/.test(document.getElementById("log-title").textContent), "info job");
+  console.log("job log:", (await text("#log")).trim().split("\n").pop());
+
+  // Upload with Pause and resume. The upload is slowed down in Chromium
+  // (DevTools network throttling) so Pause lands while the chunk is in
+  // flight; resuming asks the server what it kept and continues from there.
+  // The file stays below one 64 MiB chunk: with the DevTools Network domain
+  // on, Chromium hands every request body to Playwright, and a 64 MiB one
+  // exhausts the memory of a small CI host. Uploads of several chunks, with
+  // their offsets, are covered through the API in TestEndToEnd/admin-web.
+  await tab("backups");
+  const name = "browser_upload.tar";
+  const file = path.join(process.env.WORK, name);
+  fs.writeFileSync(file, tarWithWorld("browser", 6 * 1024 * 1024));
+  const cdp = await context.newCDPSession(page);
+  const throttle = (bytesPerSecond) => cdp.send("Network.emulateNetworkConditions",
+    { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: bytesPerSecond });
+  await cdp.send("Network.enable", { maxPostDataSize: 0 });
+  await throttle(256 * 1024); // about 25 s for the file
+  const inFlight = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/admin/api/uploads/"));
+  await page.setInputFiles("#up-file", file);
+  await page.click("#up-start");
+  await inFlight;
+  await page.waitForTimeout(1500);
+  await page.click("#up-pause");
+  await waitFor(() => /^Paused/.test(document.getElementById("up-status").textContent), "pause", 30000);
+  console.log("paused:", await text("#up-status"));
+  await throttle(-1);
+  await page.setInputFiles("#up-file", file);
+  await page.click("#up-start");
+  await waitFor(() => /^Uploaded/.test(document.getElementById("up-status").textContent), "upload", 120000);
+  console.log("uploaded:", await text("#up-status"));
+  fs.unlinkSync(file);
 
   // Restore it from the backups table: the dialog shows the command and
   // only enables the button once the file name is typed.
-  await until(() => [...d.querySelectorAll("#bk-rows a")].some((a) => a.textContent === name), "backup row");
-  const row = () => [...d.querySelectorAll("#bk-rows tr")].find((tr) => tr.querySelector("a") && tr.querySelector("a").textContent === name);
-  [...row().querySelectorAll("button")].find((b) => b.textContent === "Restore").click();
-  await until(() => !$("rs-panel").hidden && $("rs-to").options.length > 0, "restore panel");
-  console.log("restore targets:", [...$("rs-to").options].map((o) => o.value).join(","));
-  $("rs-backup-first").checked = false;
-  $("rs-go").click();
-  await until(() => $("modal").className.includes("on") && $("modal-confirm"), "restore dialog");
-  const cmd = d.querySelector("#modal .cmd").textContent;
+  const row = page.locator("#bk-rows tr", { has: page.locator("a", { hasText: name }) });
+  await row.waitFor();
+  await row.getByRole("button", { name: "Restore", exact: true }).click();
+  await waitFor(() => !document.getElementById("rs-panel").hidden && document.getElementById("rs-to").options.length > 0, "restore panel");
+  console.log("restore targets:", await page.$eval("#rs-to", (s) => [...s.options].map((o) => o.value).join(",")));
+  await page.uncheck("#rs-backup-first");
+  await page.click("#rs-go");
+  await modalOpen("restore dialog");
+  const cmd = await text("#modal .cmd");
   console.log("dialog command:", cmd);
   if (!cmd.startsWith("vttctl -y restore " + name)) throw new Error("unexpected command " + cmd);
-  type($("modal-confirm"), "wrong");
-  if (!$("modal-ok").disabled) throw new Error("wrong confirmation accepted");
-  type($("modal-confirm"), name);
-  if ($("modal-ok").disabled) throw new Error("right confirmation refused");
-  $("modal-ok").click();
-  await until(() => /Restore jsdom_upload\.tar — done/.test($("log-title").textContent), "restore job", 600000);
-  console.log("restore:", $("log-title").textContent);
+  await page.fill("#modal-confirm", "wrong");
+  if (!(await page.isDisabled("#modal-ok"))) throw new Error("wrong confirmation accepted");
+  await page.fill("#modal-confirm", name);
+  if (await page.isDisabled("#modal-ok")) throw new Error("right confirmation refused");
+  await page.click("#modal-ok");
+  await waitFor((n) => document.getElementById("log-title").textContent.includes("Restore " + n + " — done"), "restore job", 600000, name);
+  console.log("restore:", await text("#log-title"));
   // Delete it again so later steps see the original listing.
-  w.vttctlAdmin.showTab("backups");
-  [...row().querySelectorAll("button")].find((b) => b.textContent === "Delete").click();
-  await until(() => $("modal").className.includes("on") && $("modal-confirm"), "delete dialog");
-  type($("modal-confirm"), name);
-  $("modal-ok").click();
-  await until(() => /Delete backup jsdom_upload\.tar — done/.test($("log-title").textContent), "delete job");
+  await tab("backups");
+  await row.getByRole("button", { name: "Delete", exact: true }).click();
+  await modalOpen("delete dialog");
+  await page.fill("#modal-confirm", name);
+  await page.click("#modal-ok");
+  await waitFor((n) => document.getElementById("log-title").textContent.includes("Delete backup " + n + " — done"), "delete job", 300000, name);
 
   // Releases: one row per version, with the default marked.
-  w.vttctlAdmin.showTab("releases");
-  await until(() => d.querySelectorAll("#rel-rows tr .badge").length === 1, "releases table");
-  console.log("releases:", [...d.querySelectorAll("#rel-rows tr")].map((tr) => tr.cells[0].textContent).join(", "));
+  await tab("releases");
+  await waitFor(() => document.querySelectorAll("#rel-rows tr .badge").length === 1, "releases table");
+  console.log("releases:", (await page.$$eval("#rel-rows tr", (rows) => rows.map((tr) => tr.cells[0].textContent))).join(", "));
 
-  // HTTPS: the current mode and the setup form are shown.
-  w.vttctlAdmin.showTab("https");
-  await until(() => /external|managed|off/.test($("tr-current").textContent), "https tab");
-  console.log("https:", $("tr-current").textContent.replace(/\s+/g, " ").slice(0, 120));
-
-  // The Cloudflare and "Disable HTTPS" modes show the HTTP port fields.
-  d.querySelector("input[name=tr-mode][value=cloudflare]").click();
-  d.querySelector("input[name=tr-mode][value=cloudflare]").dispatchEvent(new w.Event("change"));
-  if ($("tr-plain").hidden || $("tr-cf-steps").hidden || !$("tr-external").hidden) throw new Error("cloudflare mode fields");
-  type($("tr-port"), "8443");
-  if (!/does not proxy/.test($("tr-port-help").textContent)) throw new Error("non-Cloudflare port not flagged");
-  d.querySelector("input[name=tr-mode][value=off]").click();
-  d.querySelector("input[name=tr-mode][value=off]").dispatchEvent(new w.Event("change"));
-  if ($("tr-plain").hidden || !$("tr-cf-steps").hidden || $("tr-offhttps-v").hidden) throw new Error("off mode fields");
+  // HTTPS: the current mode and the setup form are shown; the Cloudflare
+  // and "Disable HTTPS" modes show the HTTP port fields.
+  const hidden = (ids) => page.evaluate((list) => list.map((id) => document.getElementById(id).hidden), ids);
+  await tab("https");
+  await waitFor(() => /external|managed|off/.test(document.getElementById("tr-current").textContent), "https tab");
+  console.log("https:", (await text("#tr-current")).replace(/\s+/g, " ").slice(0, 120));
+  await page.check("input[name=tr-mode][value=cloudflare]");
+  let [plain, cfSteps, external, offHTTPS] = await hidden(["tr-plain", "tr-cf-steps", "tr-external", "tr-offhttps-v"]);
+  if (plain || cfSteps || !external) throw new Error("cloudflare mode fields");
+  await page.fill("#tr-port", "8443");
+  if (!/does not proxy/.test(await text("#tr-port-help"))) throw new Error("non-Cloudflare port not flagged");
+  await page.check("input[name=tr-mode][value=off]");
+  [plain, cfSteps, external, offHTTPS] = await hidden(["tr-plain", "tr-cf-steps", "tr-external", "tr-offhttps-v"]);
+  if (plain || !cfSteps || offHTTPS) throw new Error("off mode fields");
 
   // Settings show help for every key, and the Cloudflare address list.
-  if (d.querySelectorAll("#settings-form .help").length < d.querySelectorAll("#settings-form [name]").length) throw new Error("settings without help");
-  await until(() => $("cf-list").value.includes("173.245.48.0/20"), "cloudflare list");
-  console.log("cloudflare:", $("cf-info").textContent.replace(/\s+/g, " ").slice(0, 100));
+  await tab("settings");
+  const [helps, fields] = await page.evaluate(() => [document.querySelectorAll("#settings-form .help").length, document.querySelectorAll("#settings-form [name]").length]);
+  if (helps < fields) throw new Error("settings without help");
+  console.log("settings fields:", fields);
+  await waitFor(() => document.getElementById("cf-list").value.includes("173.245.48.0/20"), "cloudflare list");
+  console.log("cloudflare:", (await text("#cf-info")).replace(/\s+/g, " ").slice(0, 100));
 
   // Server: upgrades, service and reboot; rebooting needs the typed word.
-  w.vttctlAdmin.showTab("server");
+  await tab("server");
   for (const label of ["Upgrade vttctl and /admin", "Restart /admin", "Install the service", "Reboot the server"]) {
-    if (![...d.querySelectorAll("#tab-server button")].some((b) => b.textContent === label)) throw new Error("server tab lacks " + label);
+    if (!(await button("#tab-server", label).isVisible())) throw new Error("server tab lacks " + label);
   }
-  click("Reboot the server");
-  await until(() => $("modal").className.includes("on") && $("modal-confirm"), "reboot dialog");
-  if (!$("modal-ok").disabled || !/system reboot/.test(d.querySelector("#modal .cmd").textContent)) throw new Error("reboot without confirmation");
-  $("modal-cancel").click();
+  await button("#tab-server", "Reboot the server").click();
+  await modalOpen("reboot dialog");
+  if (!(await page.isDisabled("#modal-ok")) || !/system reboot/.test(await text("#modal .cmd"))) throw new Error("reboot without confirmation");
+  await page.click("#modal-cancel");
 
   // Dev tab and the terminal commands.
-  w.vttctlAdmin.showTab("dev");
-  await until(() => /DEV_ENABLED|yes/.test($("dev-info").textContent), "dev tab");
-  console.log("dev:", $("dev-state").textContent);
-  const terms = [...d.querySelectorAll("#term-acts button")].map((b) => b.textContent);
+  await tab("dev");
+  await waitFor(() => /DEV_ENABLED|yes/.test(document.getElementById("dev-info").textContent), "dev tab");
+  console.log("dev:", await text("#dev-state"));
+  await tab("terminal");
+  const terms = await page.locator("#term-acts button").allTextContents();
   if (terms.length < 3) throw new Error("terminal commands: " + terms);
   console.log("terminals:", terms.join(", "));
 
   // Troubleshoot from the page: the report lists every step.
-  w.vttctlAdmin.showTab("troubleshoot");
-  $("ts-shot-on").checked = false;
-  $("ts-run").click();
-  await until(() => d.querySelectorAll("#ts-steps li .pill").length >= 5 && !$("ts-run").disabled, "troubleshoot report", 300000);
-  console.log("troubleshoot:", $("ts-state").textContent, "|", [...d.querySelectorAll("#ts-steps strong")].map((s) => s.textContent).join(", "));
+  await tab("troubleshoot");
+  await page.uncheck("#ts-shot-on");
+  await page.click("#ts-run");
+  await waitFor(() => document.querySelectorAll("#ts-steps li .pill").length >= 5 && !document.getElementById("ts-run").disabled, "troubleshoot report");
+  console.log("troubleshoot:", await text("#ts-state"), "|", (await page.locator("#ts-steps strong").allTextContents()).join(", "));
 
   // /backups password: mismatches are caught before anything runs, then
   // the same password is set again through a confirmed job.
-  w.vttctlAdmin.showTab("backups");
-  type($("bkpw-1"), process.env.BACKUPS_PW); type($("bkpw-2"), "different-password");
-  $("bkpw-form").dispatchEvent(new w.Event("submit", { cancelable: true }));
-  if (!/do not match/.test($("bkpw-msg").textContent)) throw new Error("mismatch not reported: " + $("bkpw-msg").textContent);
-  type($("bkpw-2"), process.env.BACKUPS_PW);
-  $("bkpw-form").dispatchEvent(new w.Event("submit", { cancelable: true }));
-  await until(() => $("modal").className.includes("on"), "password dialog");
-  if (d.querySelector("#modal .cmd").textContent.includes(process.env.BACKUPS_PW)) throw new Error("password shown in the command");
-  $("modal-ok").click();
-  await until(() => /Password changed/.test($("bkpw-msg").textContent), "password job", 120000);
-  console.log("backups password:", $("bkpw-msg").textContent);
+  await tab("backups");
+  await page.fill("#bkpw-1", process.env.BACKUPS_PW);
+  await page.fill("#bkpw-2", "different-password-123");
+  await page.click("#bkpw-form button[type=submit]");
+  if (!/do not match/.test(await text("#bkpw-msg"))) throw new Error("mismatch not reported: " + (await text("#bkpw-msg")));
+  await page.fill("#bkpw-2", process.env.BACKUPS_PW);
+  await page.click("#bkpw-form button[type=submit]");
+  await modalOpen("password dialog");
+  if ((await text("#modal .cmd")).includes(process.env.BACKUPS_PW)) throw new Error("password shown in the command");
+  await page.click("#modal-ok");
+  await waitFor(() => /Password changed/.test(document.getElementById("bkpw-msg").textContent), "password job", 120000);
+  console.log("backups password:", await text("#bkpw-msg"));
 
   // Logs: vttctl.log first, then FoundryVTT's container from the Server tab.
-  d.querySelector("#tabs button[data-tab=logs]").click();
-  await until(() => $("lg-source").value === "vttctl" && /\] \[(INFO|WARN|ERROR)\] \[/.test($("lg-text").textContent), "vttctl.log");
-  console.log("log sources:", [...$("lg-source").options].map((o) => o.value).join(", "));
-  $("lg-level").value = "ERROR"; $("lg-level").dispatchEvent(new w.Event("change"));
-  await until(() => !/\] \[INFO\] \[/.test($("lg-text").textContent), "level filter");
-  w.vttctlAdmin.showTab("server");
-  $("srv-logs").click();
+  await tab("logs");
+  await waitFor(() => document.getElementById("lg-source").value === "vttctl" && /\] \[(INFO|WARN|ERROR)\] \[/.test(document.getElementById("lg-text").textContent), "vttctl.log");
+  console.log("log sources:", await page.$eval("#lg-source", (s) => [...s.options].map((o) => o.value).join(", ")));
+  await page.selectOption("#lg-level", "ERROR");
+  await waitFor(() => !/\] \[INFO\] \[/.test(document.getElementById("lg-text").textContent), "level filter");
+  await tab("server");
+  await page.click("#srv-logs");
   // Opening a log clears the ERROR filter left from vttctl.log.
-  await until(() => $("lg-source").value === "container:foundryvtt_prod:app" && $("lg-level").value === "" && /Foundry/i.test($("lg-text").textContent), "FoundryVTT container log");
-  if (!/source=container%3Afoundryvtt_prod%3Aapp&download=1$/.test($("lg-download").href)) throw new Error("download link " + $("lg-download").href);
-  console.log("app log:", $("lg-info").textContent);
+  await waitFor(() => document.getElementById("lg-source").value === "container:foundryvtt_prod:app" && document.getElementById("lg-level").value === "" && /Foundry/i.test(document.getElementById("lg-text").textContent), "FoundryVTT container log");
+  const href = await page.$eval("#lg-download", (a) => a.href);
+  if (!/source=container%3Afoundryvtt_prod%3Aapp&download=1$/.test(href)) throw new Error("download link " + href);
+  console.log("app log:", await text("#lg-info"));
+  await snap("logs-app");
+
+  if (problems.length) throw new Error(problems.join("\n"));
   console.log("OK");
-  process.exit(0);
+  await browser.close();
 })().catch((e) => { console.error("FAIL:", e.message); process.exit(1); });
