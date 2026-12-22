@@ -671,9 +671,39 @@ never touches the host's containers. It then:
 
 It generates small fake releases by default. To test real releases, put
 FoundryVTT zips in a directory and set `VTTCTL_E2E_ZIPS=/that/dir`. To also
-drive the page in jsdom, set `VTTCTL_E2E_JSDOM` to a directory where
-`npm install jsdom` was run. Other options are documented in
-`e2e/harness_test.go`.
+drive the `/admin` page in a real Chromium with Playwright (CSP, fonts,
+every tab, with a screenshot of each in `VTTCTL_E2E_SCREENS`), install it
+once and point `VTTCTL_E2E_PLAYWRIGHT` at it:
+
+```bash
+mkdir -p /var/tmp/vttctl-playwright && cd /var/tmp/vttctl-playwright
+npm install playwright@1.66.1
+PLAYWRIGHT_BROWSERS_PATH=$PWD/browsers npx playwright install --with-deps --only-shell chromium
+VTTCTL_E2E_PLAYWRIGHT=/var/tmp/vttctl-playwright make e2e
+```
+
+The suite is split into groups you can run on their own. Every
+`TestEndToEnd` group starts from its own base install, so a failing group
+can be rerun alone:
+
+```bash
+make e2e-distros    # install.sh and status on every supported distribution
+make e2e-core       # upgrade chain, CLI, backups, /admin page and API, logins, vttctl upgrade
+make e2e-features   # /admin features (terminal, troubleshoot, Cloudflare, dev, services), Traefik
+make e2e E2E_RUN=TestEndToEnd/admin-web       # one group (any go test -run pattern)
+```
+
+A full run takes about 15 minutes. To keep it going when the terminal (or
+an agent session) that started it closes, run it detached:
+
+```bash
+make e2e-bg                         # or E2E_TARGET=e2e-core make e2e-bg
+make e2e-status                     # state, results so far, end of the log
+make e2e-wait E2E_WAIT=30m          # exit 0 passed, 1 failed, 2 still running
+```
+
+Logs, pids and exit codes are kept in `/var/tmp/vttctl-runs` (`E2E_RUNS`).
+Other options are documented in `e2e/harness_test.go`.
 
 CI runs these on every push and pull request. Pushing a `v*` tag builds
 both binaries and publishes a GitHub release with `checksums.txt`, its

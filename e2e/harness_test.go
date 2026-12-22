@@ -7,6 +7,8 @@
 //	make e2e                                  # fake releases for every major
 //	VTTCTL_E2E_ZIPS=~/foundry-zips make e2e   # real FoundryVTT zips where present
 //	go test -tags e2e -run TestDistros ./e2e  # install.sh on every supported distribution
+//	make e2e E2E_RUN=TestEndToEnd/admin-web   # one group: each runs after the base install
+//	make e2e-bg; make e2e-wait                # detached from the calling session (detach.sh)
 //
 // Environment:
 //
@@ -15,7 +17,9 @@
 //	VTTCTL_E2E_DOCKER_HOST  use this daemon instead of starting Docker-in-Docker
 //	VTTCTL_E2E_WORKDIR      work directory (default: a new dir in /var/tmp)
 //	VTTCTL_E2E_KEEP=1       keep the daemon and work directory for debugging
-//	VTTCTL_E2E_JSDOM        directory with node_modules/jsdom: also drive /admin in jsdom
+//	VTTCTL_E2E_PLAYWRIGHT   directory with node_modules/playwright and browsers/
+//	                        (Chromium): also drive /admin in a real browser
+//	VTTCTL_E2E_SCREENS      keep the browser's screenshots there (default: work dir)
 //	VTTCTL_E2E_DISTROS      images for TestDistros (install.sh + status per distribution)
 //	E2E_TIMEOUT             make e2e's go test -timeout (default 45m)
 //

@@ -46,7 +46,15 @@ func TestEndToEnd(t *testing.T) {
 	e.backupsPW = "backups-" + randHex(8)
 	var worldMD5 string
 
-	t.Run("install", func(t *testing.T) {
+	// The install is the base of every group, so it always runs, even with
+	// -run TestEndToEnd/<group>. Without the upgrades group it installs the
+	// newest release directly.
+	first := rels[0]
+	if !selected(t, "upgrades") {
+		first = rels[len(rels)-1]
+	}
+	install := func(t *testing.T) {
+		t.Logf("install: FoundryVTT %s", first.Version)
 		e.t = t
 		out := e.ok("-y", "validate")
 		for _, want := range []string{"Backups page login created", "Admin interface login created", "Validation complete"} {
@@ -62,7 +70,6 @@ func TestEndToEnd(t *testing.T) {
 		if _, err := e.vttctl(e.backupsPW+"\n", "backup", "password", "--stdin"); err != nil {
 			t.Fatal(err)
 		}
-		first := rels[0]
 		e.stage(first)
 		e.ok("build", first.Version)
 		e.mustDocker("builder", "prune", "-af")
@@ -78,14 +85,15 @@ func TestEndToEnd(t *testing.T) {
 		if uid := strings.TrimSpace(e.appExec("id -u")); uid != "3000" {
 			t.Errorf("app runs as uid %s", uid)
 		}
-	})
+	}
+	install(t)
 	if t.Failed() {
 		return
 	}
 
 	t.Run("upgrades", func(t *testing.T) {
 		e.t = t
-		prev := rels[0]
+		prev := first
 		// Worlds only migrate when launched: jumping more than two
 		// generations past them is refused.
 		for _, r := range rels[1:] {
@@ -316,8 +324,8 @@ func TestEndToEnd(t *testing.T) {
 		if r := e.admin(http.MethodGet, "/overview", nil); r.code != 200 {
 			t.Errorf("admin after restart: %d", r.code)
 		}
-		if os.Getenv("VTTCTL_E2E_JSDOM") != "" {
-			e.jsdom(t)
+		if os.Getenv("VTTCTL_E2E_PLAYWRIGHT") != "" {
+			e.browser(t)
 		}
 	})
 
@@ -534,21 +542,23 @@ func writeTar(t *testing.T, path string, files map[string]string) {
 	}
 }
 
-// jsdom drives the real /admin page in jsdom (optional, needs node).
-func (e *env) jsdom(t *testing.T) {
+// browser drives the real /admin page in Chromium with Playwright
+// (optional: needs node and VTTCTL_E2E_PLAYWRIGHT).
+func (e *env) browser(t *testing.T) {
 	script := filepath.Join(repoRoot(t), "e2e", "testdata", "admin_page.js")
 	cmd := exec.Command("node", script)
 	cmd.Env = append(os.Environ(),
-		"JSDOM_DIR="+os.Getenv("VTTCTL_E2E_JSDOM"),
+		"PLAYWRIGHT_DIR="+os.Getenv("VTTCTL_E2E_PLAYWRIGHT"),
+		"SCREENS="+os.Getenv("VTTCTL_E2E_SCREENS"),
 		"ADMIN_URL="+e.url("/admin/"),
 		"ADMIN_PW="+e.adminPW,
 		"BACKUPS_PW="+e.backupsPW,
 		"WORK="+e.work,
 	)
-	out, err := combined(scriptTimeout, t.Logf, cmd)
-	t.Logf("jsdom:\n%s", out)
+	out, err := combined(browserTimeout, t.Logf, cmd)
+	t.Logf("browser:\n%s", out)
 	if err != nil {
-		t.Errorf("jsdom admin page test failed: %v", err)
+		t.Errorf("browser test of the admin page failed: %v", err)
 	}
 }
 

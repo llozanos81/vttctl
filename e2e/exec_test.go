@@ -4,8 +4,10 @@ package e2e
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +17,11 @@ import (
 // one, so a stuck docker, node or install.sh fails the test with its
 // output instead of hanging the run.
 const (
-	dockerTimeout = 10 * time.Minute // docker CLI (pulls included)
-	buildTimeout  = 5 * time.Minute  // go build
-	scriptTimeout = 10 * time.Minute // install.sh, self-update, jsdom
-	vttctlTimeout = 20 * time.Minute // vttctl (builds FoundryVTT images)
+	dockerTimeout  = 10 * time.Minute // docker CLI (pulls included)
+	buildTimeout   = 5 * time.Minute  // go build
+	scriptTimeout  = 10 * time.Minute // install.sh, self-update
+	vttctlTimeout  = 20 * time.Minute // vttctl (builds FoundryVTT images)
+	browserTimeout = 20 * time.Minute // the /admin page in Chromium (waits for jobs)
 	// waitDelay closes the output pipes this long after the process
 	// exits or is killed, even if a child still holds them.
 	waitDelay = 5 * time.Second
@@ -96,4 +99,24 @@ func TestCombinedKillsHungCommands(t *testing.T) {
 	if out, err := combined(time.Minute, nil, exec.Command("sh", "-c", "echo ok")); err != nil || string(out) != "ok\n" {
 		t.Errorf("normal command: %q, %v", out, err)
 	}
+}
+
+// selected reports whether -run selects the TestEndToEnd group name (the
+// second element of the pattern). Groups are independent: each needs only
+// the base install, which always runs.
+func selected(t *testing.T, name string) bool {
+	t.Helper()
+	f := flag.Lookup("test.run")
+	if f == nil {
+		return true
+	}
+	parts := strings.Split(f.Value.String(), "/")
+	if len(parts) < 2 || parts[1] == "" {
+		return true
+	}
+	ok, err := regexp.MatchString(parts[1], name)
+	if err != nil {
+		t.Fatalf("-run %q: %v", f.Value.String(), err)
+	}
+	return ok
 }
