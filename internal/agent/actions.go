@@ -37,7 +37,7 @@ const (
 
 // MinWebPassword is the shortest password /admin accepts (NIST SP 800-63B
 // rev. 4 asks for 15 characters when the password is the only factor).
-const MinWebPassword = 15
+const MinWebPassword = backup.MinPassword
 
 // Param is one input of an action.
 type Param struct {
@@ -487,11 +487,8 @@ var validators = map[string]validator{
 		return strings.Join(ids, " "), nil
 	},
 	KindPassword: func(d Param, v, _ string) (string, error) {
-		if n := len([]rune(v)); n < MinWebPassword || n > 128 {
-			return "", fmt.Errorf("%s must have %d to 128 characters", d.Label, MinWebPassword)
-		}
-		if strings.ContainsAny(v, "\r\n\x00") {
-			return "", fmt.Errorf("%s must be on one line", d.Label)
+		if err := backup.CheckPassword(v); err != nil {
+			return "", fmt.Errorf("%s: %w", d.Label, err)
 		}
 		return v, nil
 	},

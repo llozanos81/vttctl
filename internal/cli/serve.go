@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -119,6 +120,31 @@ func (a *App) overview(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The page refreshes this every 10 seconds: the slow parts (Docker,
+	// FoundryVTT's status, the release lookup) are independent, so they
+	// run together and the answer takes as long as the slowest one.
+	var (
+		wg                sync.WaitGroup
+		traefikV          map[string]any
+		status            any
+		extracted, images []string
+		containers        []docker.LogContainer
+		devVolume         bool
+		update            map[string]any
+	)
+	run := func(f func()) { wg.Add(1); go func() { defer wg.Done(); f() }() }
+	run(func() { traefikV = a.traefikView(ctx, cfg) })
+	run(func() {
+		statusCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		status = a.fetchStatus(statusCtx)
+	})
+	run(func() { extracted, images = a.installed(ctx) })
+	run(func() { containers, _ = docker.ContainerLogs{C: a.Docker}.Containers(ctx) })
+	run(func() { devVolume = a.Docker.VolumeExists(ctx, docker.DevVolume) })
+	run(func() { update = a.latestRelease(ctx) })
+
+	// Local files meanwhile.
 	out := map[string]any{
 		"vttctl":         a.Version,
 		"home":           a.Paths.Home,
@@ -128,17 +154,30 @@ func (a *App) overview(ctx context.Context) (any, error) {
 		"settings":       cfg.Values(),
 		"settingsKeys":   config.Keys,
 		"settingsHelp":   config.Help,
-		"traefik":        a.traefikView(ctx, cfg),
 	}
-	statusCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	out["status"] = a.fetchStatus(statusCtx)
-
 	versions := map[string][]string{}
 	if v, err := foundry.DownloadedVersions(a.Paths.Downloads()); err == nil {
 		versions["downloaded"] = v
 	}
-	extracted, images := a.installed(ctx)
+	files, filesErr := backup.List(a.Paths.Backups())
+	disk := map[string]any{}
+	if free, err := agent.FreeBytes(a.Paths.Backups()); err == nil {
+		disk["free"] = free
+	}
+	out["disk"] = disk
+	cf := map[string]any{"enabled": cfg.CloudflareOnly, "local": cloudflare.Local}
+	if l, err := cloudflare.Load(a.Paths.CloudflareIPs()); err == nil {
+		cf["source"], cf["ranges"] = l.Source, l.Strings()
+		if !l.Updated.IsZero() {
+			cf["updated"] = l.Updated
+		}
+	} else {
+		cf["error"] = err.Error()
+	}
+	out["cloudflare"] = cf
+
+	wg.Wait()
+	out["traefik"], out["status"], out["update"] = traefikV, status, update
 	if extracted != nil {
 		versions["extracted"] = extracted
 	}
@@ -146,10 +185,10 @@ func (a *App) overview(ctx context.Context) (any, error) {
 		versions["images"] = images
 	}
 	out["versions"] = versions
-	checker := a.newRestoreChecker(extracted, images)
 
+	checker := a.newRestoreChecker(extracted, images)
 	backups := []backupView{}
-	if files, err := backup.List(a.Paths.Backups()); err == nil {
+	if filesErr == nil {
 		var newest time.Time
 		for _, f := range files {
 			if f.ModTime.After(newest) {
@@ -173,30 +212,21 @@ func (a *App) overview(ctx context.Context) (any, error) {
 	}
 	out["backups"] = backups
 
-	disk := map[string]any{}
-	if free, err := agent.FreeBytes(a.Paths.Backups()); err == nil {
-		disk["free"] = free
-	}
-	out["disk"] = disk
-	out["containers"] = a.containers(ctx)
-
-	cf := map[string]any{"enabled": cfg.CloudflareOnly, "local": cloudflare.Local}
-	if l, err := cloudflare.Load(a.Paths.CloudflareIPs()); err == nil {
-		cf["source"], cf["ranges"] = l.Source, l.Strings()
-		if !l.Updated.IsZero() {
-			cf["updated"] = l.Updated
+	views := []containerView{}
+	devRunning := false
+	for _, c := range containers {
+		service := c.Service
+		if c.Project == docker.DevProject {
+			service = "dev " + service
+			devRunning = devRunning || (c.Service == docker.AppService && c.State == "running")
 		}
-	} else {
-		cf["error"] = err.Error()
+		views = append(views, containerView{service, c.Status})
 	}
-	out["cloudflare"] = cf
-
-	devID, _ := a.Docker.Container(ctx, docker.DevProject, docker.AppService)
+	out["containers"] = views
 	out["dev"] = map[string]any{
-		"running": devID != "", "version": cfg.DevVersion(), "devVer": cfg.DevVer,
-		"url": fmt.Sprintf("http://%s:%d", cfg.FQDN(), cfg.NginxDevPort), "volume": a.Docker.VolumeExists(ctx, docker.DevVolume),
+		"running": devRunning, "version": cfg.DevVersion(), "devVer": cfg.DevVer,
+		"url": fmt.Sprintf("http://%s:%d", cfg.FQDN(), cfg.NginxDevPort), "volume": devVolume,
 	}
-	out["update"] = a.latestRelease(ctx)
 	return out, nil
 }
 
@@ -252,19 +282,6 @@ func (a *App) traefikView(ctx context.Context, cfg config.Config) map[string]any
 		v["certificate"] = certificateState(filepath.Join(a.Paths.TraefikACME(), "acme.json"), cfg.FQDN(), a.Now())
 	}
 	return v
-}
-
-func (a *App) containers(ctx context.Context) []containerView {
-	views := []containerView{}
-	cs, _ := docker.ContainerLogs{C: a.Docker}.Containers(ctx)
-	for _, c := range cs {
-		service := c.Service
-		if c.Project == docker.DevProject {
-			service = "dev " + service
-		}
-		views = append(views, containerView{service, c.Status})
-	}
-	return views
 }
 
 // logWriter sends the standard library logger's lines to a logx.Logger.

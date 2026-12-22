@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/llozanos81/vttctl/internal/agent"
 	"github.com/llozanos81/vttctl/internal/backup"
 	"github.com/llozanos81/vttctl/internal/docker"
 	"github.com/llozanos81/vttctl/internal/foundry"
@@ -62,6 +63,9 @@ func (a *App) backup(ctx context.Context, stop bool, suffix string) (backup.File
 	if !a.Docker.VolumeExists(ctx, docker.Volume) {
 		return backup.File{}, fmt.Errorf("volume %s does not exist: nothing to back up", docker.Volume)
 	}
+	if err := a.checkBackupSpace(ctx); err != nil {
+		return backup.File{}, err
+	}
 	st := a.fetchStatus(ctx)
 	version := st.VersionString()
 	if version == "" {
@@ -97,10 +101,7 @@ func (a *App) backup(ctx context.Context, stop bool, suffix string) (backup.File
 		a.Log.Warnf("Could not read the worlds' versions: %v", err)
 	}
 	begin := a.Now()
-	name := strings.TrimSuffix(backup.Name(version, begin), ".tar") + suffix + ".tar"
-	if _, err := os.Stat(filepath.Join(a.Paths.Backups(), name)); err == nil {
-		a.Log.Warnf("%s already exists and will be replaced when this backup completes (one backup per version and day).", name)
-	}
+	name := a.backupName(version, begin, suffix)
 	a.Log.Infof("Backing up FoundryVTT %s to %s ...", version, name)
 	f, err := backup.Create(ctx, a.Docker, a.Paths.Backups(), docker.Volume, name, backup.Manifest{
 		FoundryVersion: version, Created: begin.UTC(), Vttctl: a.Version, Worlds: worlds,
@@ -115,6 +116,50 @@ func (a *App) backup(ctx context.Context, stop bool, suffix string) (backup.File
 	a.Log.OKf("Backup %s (%s, md5 %s) created in %s.", f.Name, backup.HumanSize(f.Size), f.MD5, a.Now().Sub(begin).Round(time.Second))
 	a.Log.Infof("Download it from %s/backups/", a.Cfg.PublicURL())
 	return f, nil
+}
+
+// checkBackupSpace refuses a backup that would fill the disk, before
+// FoundryVTT is stopped for it. If the volume cannot be measured, it only
+// warns: a backup is better than none.
+func (a *App) checkBackupSpace(ctx context.Context) error {
+	size, err := backup.VolumeSize(ctx, a.Docker, docker.Volume)
+	if err != nil {
+		a.Log.Warnf("Could not check the free disk space: %v", err)
+		return nil
+	}
+	if err := os.MkdirAll(a.Paths.Backups(), 0o755); err != nil {
+		return err
+	}
+	free, err := agent.FreeBytes(a.Paths.Backups())
+	if err != nil {
+		a.Log.Warnf("Could not check the free disk space: %v", err)
+		return nil
+	}
+	return backup.CheckSpace(size, free)
+}
+
+// backupName is foundry_userdata_<version>-<YYYYMMDD><suffix>.tar, or,
+// when that exists, with the time added (-<YYYYMMDD>.<HHMMSS><suffix>.tar):
+// a backup never replaces another, which may be the last good copy. The
+// version and date are read from both forms. The lock (internal/lock)
+// keeps two backups from choosing the same name.
+func (a *App) backupName(version string, at time.Time, suffix string) string {
+	base := strings.TrimSuffix(backup.Name(version, at), ".tar")
+	name := base + suffix + ".tar"
+	if a.backupExists(name) {
+		name = base + "." + at.Format("150405") + suffix + ".tar"
+	}
+	return name
+}
+
+// backupExists reports whether name exists in any compression.
+func (a *App) backupExists(name string) bool {
+	for _, ext := range []string{"", ".gz", ".bz2"} {
+		if _, err := os.Stat(filepath.Join(a.Paths.Backups(), name+ext)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) cleanupBackups(names []string) error {

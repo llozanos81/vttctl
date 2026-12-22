@@ -21,6 +21,7 @@ func main() {
 	defer stop()
 	app := cli.NewApp(version)
 	err := cli.NewRootCmd(app).ExecuteContext(ctx)
+	app.Close()
 	if err == nil {
 		return
 	}
