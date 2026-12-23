@@ -22,10 +22,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-          cache: false
       - name: The tag must be on main (Gitflow)
         run: |
           git fetch --no-tags origin main
@@ -33,8 +29,10 @@ jobs:
             echo "::error::${GITHUB_REF_NAME} is not on main. Release through release/X.Y.Z into main (see AGENTS.md)."
             exit 1
           fi
+      - name: C compilers for allow-listed C crates (ring)
+        run: sudo apt-get install -y --no-install-recommends musl-tools gcc-aarch64-linux-gnu
       - name: Test
-        run: go test -race ./...
+        run: cargo test --locked
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: arm64

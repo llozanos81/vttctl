@@ -1,13 +1,12 @@
 //! vttctl in native Rust: installs and runs FoundryVTT on a Linux host
 //! with Docker.
 //!
-//! This crate is the port of the Go implementation under `internal/`,
-//! one module per Go package, with the same behaviour and the same
-//! compatibility contract (see `AGENTS.md`). Until every package is
-//! ported, the Go binary is the one that ships; see
-//! `docs/rust-migration-plan.md`.
+//! The library holds all the logic, one module per area; `src/cli` parses
+//! flags and prints, `src/main.rs` is the entry point. It keeps the
+//! behaviour and the compatibility contract of the 1.x Go implementation
+//! it replaced (see `AGENTS.md` and `docs/rust-migration-plan.md`).
 //!
-//! The port is pure Rust, with C only when strictly necessary (inside a
+//! vttctl is pure Rust, with C only when strictly necessary (inside a
 //! well-known crate, listed in `scripts/c-allowlist.txt`); vttctl's own
 //! code has no `unsafe` and no FFI.
 

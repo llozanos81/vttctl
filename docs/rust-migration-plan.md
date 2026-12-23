@@ -3,7 +3,8 @@
 The decision and its rules are in
 [ADR 0002](adr/0002-rust-rewrite.md): native Rust, C only when strictly
 necessary (listed with its reason in `scripts/c-allowlist.txt`), no
-`unsafe` in vttctl, same behaviour. The Go binary ships until the last phase.
+`unsafe` in vttctl, same behaviour. The migration is finished: every
+package below is ported and the Go code is deleted.
 
 ## How each package is ported
 
@@ -11,7 +12,7 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
    messages.
 2. Port its Go tests next to it. Tests that use `execx.Fake` assert the
    same docker argv in Rust.
-3. `make rust-lint rust-test` must pass, including
+3. `make lint test` must pass, including
    `scripts/check-pure-rust.sh`.
 4. Tick it in the table below in the same commit.
 
@@ -38,10 +39,10 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 | `internal/traefik` | `src/traefik.rs` | done | YAML rendered line by line; goldens from the Go code in `testdata/traefik` |
 | `internal/troubleshoot` | `src/troubleshoot/` | done | rustls handshake, a small DER reader (`x509.rs`), hand-written WebSocket for DevTools (`cdp.rs`); test CA in `testdata/troubleshoot` |
 | `internal/selfupdate` | `src/selfupdate.rs` | done | HTTPS; cosign stays an external program |
-| `internal/agent` (+ `web/`) | `src/agent/`, `web/` | done | served by `src/httpd.rs`; MD5 state kept in memory (the partial file is hashed once after an agent restart); `web/` is a copy until the Go code is deleted |
-| `internal/cli`, `cmd/vttctl` | `src/cli/`, `src/main.rs` | todo | `clap`; `docs/commands.md` must not change |
-| `e2e/` (Go) | `tests/e2e/` | todo | same groups, detached runs and cleanup |
-| Makefile, CI, release, `go.mod` | Cargo only | todo | last: release builds the Rust binaries, Go removed |
+| `internal/agent` (+ `web/`) | `src/agent/`, `web/` | done | served by `src/httpd.rs`; MD5 state kept in memory (the partial file is hashed once after an agent restart); `web/` |
+| `internal/cli`, `cmd/vttctl` | `src/cli/`, `src/main.rs` | done | a small cobra/pflag-compatible parser (`src/cli/cmd.rs`) instead of `clap`, so help, errors and `docs/commands.md` stay byte for byte the same; `signal-hook` for Ctrl-C/SIGTERM/SIGHUP; the `completion` command is dropped |
+| `e2e/` (Go) | `tests/e2e/` | done | own runner with `go test -v` style output (`harness = false`), same groups, `E2E_RUN` patterns, detached runs and cleanup |
+| Makefile, CI, release, `go.mod` | Cargo only | done | release builds the Rust binaries under the same asset names; Go removed |
 
 ## Phases
 
@@ -54,8 +55,9 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 4. **Docker and data:** `docker`, `backup`, `status`, `traefik`,
    `troubleshoot`, `selfupdate`.
 5. **Servers:** `auth` (`serve-auth`) and `agent` (`serve`, `/admin`).
-6. **CLI:** every command and flag with `clap`; `make docs` from the Rust
-   binary must produce the same `docs/commands.md`.
+6. **CLI:** every command and flag (a cobra-compatible parser rather than
+   `clap`); `make docs` from the Rust binary produces the same
+   `docs/commands.md`.
 7. **Switch:** the e2e suite, ported to Rust, runs against the Rust
    binary (`make e2e-distros e2e-core e2e-features`); `make dist` and the
    release workflow build the Rust binaries under the same asset names;
