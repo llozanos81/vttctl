@@ -87,6 +87,11 @@ impl App {
         home::sync_assets(&self.paths)?;
         // The URL contains a personal token: log only the host.
         self.log.info(format!("Downloading FoundryVTT from {host} ..."));
+        self.fetch_release(ctx, raw)
+    }
+
+    /// The download itself, once the URL is accepted.
+    pub(super) fn fetch_release(&mut self, ctx: &Ctx, raw: &str) -> Result<String> {
         let tmp = temp_path(&self.paths.downloads(), ".download-", ".partial");
         let _cleanup = Cleanup(tmp.clone());
         let redact = |e: anyhow::Error| anyhow!("download failed: {}", format!("{e:#}").replace(raw, "<timed-url>"));

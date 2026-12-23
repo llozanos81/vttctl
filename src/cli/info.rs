@@ -160,6 +160,17 @@ impl App {
 
     /// Run the checks and save the report.
     pub fn troubleshoot(&self, ctx: &Ctx, screenshot: bool) -> Result<Report> {
+        self.troubleshoot_with(ctx, screenshot, |_| {})
+    }
+
+    /// `troubleshoot` with changes to its environment (tests replace the
+    /// network).
+    pub(super) fn troubleshoot_with(
+        &self,
+        ctx: &Ctx,
+        screenshot: bool,
+        adjust: impl FnOnce(&mut troubleshoot::Env<'_>),
+    ) -> Result<Report> {
         let dir = self.troubleshoot_dir();
         std::fs::create_dir_all(&dir)?;
         let _ = std::fs::remove_file(dir.join(troubleshoot::SCREENSHOT_FILE));
@@ -217,6 +228,7 @@ impl App {
                 troubleshoot::screenshot(ctx, runner, &self.log, url, &path, ids)
             }));
         }
+        adjust(&mut env);
         let rep = troubleshoot::run(ctx, &env);
         let data = encoding::go_json_pretty(&rep)?;
         config::write_file_atomic(&dir.join(troubleshoot::REPORT_FILE), data.as_bytes(), 0o644)?;

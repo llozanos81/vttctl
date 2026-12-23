@@ -224,7 +224,7 @@ impl App {
 
     /// The network shared by Traefik and nginx: the flag, Traefik's only
     /// network, or the user's choice; `cur` when nothing is known.
-    fn choose_network(
+    pub(super) fn choose_network(
         &mut self,
         inst: Option<&Instance>,
         o: &TraefikOpts,
@@ -250,7 +250,7 @@ impl App {
     /// Traefik's entry point for FoundryVTT: the flag, the user's choice,
     /// or the HTTPS one (the first if none is). A named entry point gets
     /// its address from Traefik when Traefik has it.
-    fn choose_entrypoint(
+    pub(super) fn choose_entrypoint(
         &mut self,
         inst: Option<&Instance>,
         o: &TraefikOpts,
@@ -287,7 +287,12 @@ impl App {
 
     /// The certificate resolver for an HTTPS entry point; "" means
     /// Traefik's default or file certificates.
-    fn choose_resolver(&mut self, inst: Option<&Instance>, o: &TraefikOpts, interactive: bool) -> Result<String> {
+    pub(super) fn choose_resolver(
+        &mut self,
+        inst: Option<&Instance>,
+        o: &TraefikOpts,
+        interactive: bool,
+    ) -> Result<String> {
         let resolvers: Vec<String> = inst.map(|i| i.resolvers.clone()).unwrap_or_default();
         if o.resolver == "none" {
             return Ok(String::new());

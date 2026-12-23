@@ -531,37 +531,43 @@ impl App {
     /// a newer release (installed by `self-update` from /admin), so that an
     /// old copy on PATH never rewrites the managed files with older ones.
     fn delegate(&self) -> Result<()> {
-        let Some(exe) = self.executable else { return Ok(()) };
-        if !self.exec || std::env::var_os(ENV_NO_DELEGATE).is_some() {
+        if !self.exec || std::env::var_os(ENV_NO_DELEGATE).is_some_and(|v| !v.is_empty()) {
             return Ok(());
         }
-        let home = self.home_binary_version();
-        if !selfupdate::newer(&home, &self.version) {
-            return Ok(());
-        }
-        let Ok(me) = exe().and_then(fs::canonicalize) else { return Ok(()) };
-        let bin = self.paths.agent_binary();
-        if me == bin {
-            return Ok(());
-        }
-        use std::os::unix::fs::PermissionsExt;
-        match fs::metadata(&bin) {
-            Ok(m) if m.permissions().mode() & 0o111 != 0 => {}
-            _ => return Ok(()),
-        }
+        let Some((bin, me)) = self.delegate_to() else { return Ok(()) };
         self.err(format!(
-            "Note: {} is vttctl {}, older than {} ({home}): running that one. Update this copy with `vttctl self-update`.\n",
+            "Note: {} is vttctl {}, older than {} ({}): running that one. Update this copy with `vttctl self-update`.\n",
             me.display(),
             self.version,
-            bin.display()
+            bin.display(),
+            self.home_binary_version()
         ));
         use std::os::unix::process::CommandExt;
-        let e = std::process::Command::new(&bin)
-            .args(&self.args)
-            .env(ENV_NO_DELEGATE, "1")
-            .env(ENV_PATH_BINARY, &me)
-            .exec();
-        Err(e.into())
+        Err(self.delegate_command(&bin, &me).exec().into())
+    }
+
+    /// The newer binary to run instead of this one, and this one's path.
+    pub(super) fn delegate_to(&self) -> Option<(PathBuf, PathBuf)> {
+        let exe = self.executable?;
+        let home = self.home_binary_version();
+        if !selfupdate::newer(&home, &self.version) {
+            return None;
+        }
+        let me = exe().and_then(fs::canonicalize).ok()?;
+        let bin = self.paths.agent_binary();
+        if me == bin {
+            return None;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let runs = fs::metadata(&bin).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+        runs.then_some((bin, me))
+    }
+
+    /// This command line with `bin`, which then does not delegate again.
+    pub(super) fn delegate_command(&self, bin: &Path, me: &Path) -> std::process::Command {
+        let mut c = std::process::Command::new(bin);
+        c.args(&self.args).env(ENV_NO_DELEGATE, "1").env(ENV_PATH_BINARY, me);
+        c
     }
 }
 

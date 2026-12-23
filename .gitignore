@@ -6,14 +6,11 @@
 # Rust build output
 /target/
 
-# Go build output
+# make build, make dist
 /dist/
 /vttctl
-*.test
-coverage.out
-coverage.html
 
-# Local runtime data (lives in ~/.vttctl since the Go rewrite)
+# Local runtime data (lives in ~/.vttctl since 1.0)
 /downloads
 /backups/
 /FoundryVTT/

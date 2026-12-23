@@ -8,12 +8,14 @@ use std::sync::Arc;
 
 use super::App;
 use super::cmd::{self, Parsed};
+use super::traefik::TraefikOpts;
 use crate::backup::htpasswd::sha512_crypt;
 use crate::backup::tar;
 use crate::ctx::Ctx;
 use crate::docker;
-use crate::execx::{Call, Capture, Fake, Input, Out, Response};
+use crate::execx::{Call, Capture, Cmd, Fake, Input, Out, Response, Runner};
 use crate::prompt;
+use crate::traefik::{Entrypoint, Instance};
 
 struct H {
     app: App,
@@ -742,20 +744,29 @@ fn service_install_and_reboot() {
 
 #[test]
 fn dev_import_and_promote() {
+    let mut h = harness("dev-old");
+    h.write_env("DEFAULT_VER=14.360\nDEV_VER=13.346\n");
+    h.fails(&["--yes", "dev", "import"], "older than production");
+
     let mut h = harness("dev");
-    h.write_env("DEFAULT_VER=13.346\nDEV_ENABLED=true\n");
-    let _ = h.run(&["validate"]);
-    h.fake.clear();
+    h.write_env("DEFAULT_VER=13.346\nDEV_VER=14.360\n");
     h.fails(&["dev", "import"], "not a terminal");
-    h.ok(&["--yes", "dev", "import", "--world", "w1", "--pause"]);
-    assert!(
-        h.fake
-            .commands()
-            .iter()
-            .any(|c| c.contains("foundryvtt_UserData:/from") || c.contains("foundryvtt_dev_UserData"))
-    );
+    h.ok(&["--yes", "dev", "import", "--world", "w1", "--packages"]);
+    let bb = docker::BUSYBOX_IMAGE;
+    let to = format!("docker run --rm -v foundryvtt_UserData:/from:ro -v foundryvtt_dev_UserData:/to {bb} ");
+    h.must_find(&format!("{to}cp -a /from/Data/worlds/w1 /to/Data/worlds/w1"));
+    h.must_find(&format!("{to}cp -a /from/Data/modules/. /to/Data/modules/"));
+    assert!(h.run(&["--yes", "dev", "import", "--world", "../etc"]).is_err(), "accepted a path as world ID");
+
+    // Promote: production moves to dev's newer version.
+    h.fake.clear();
     h.ok(&["--yes", "dev", "promote", "--no-backup"]);
-    assert!(h.err.text().contains("Promoted dev to production."), "{}", h.err.text());
+    let back = format!("docker run --rm -v foundryvtt_dev_UserData:/from:ro -v foundryvtt_UserData:/to {bb} ");
+    h.must_find(&format!("{back}find /to -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +"));
+    h.must_find(&format!("{back}cp -a /from/. /to/"));
+    assert!(h.read(".env").contains("DEFAULT_VER=14.360"), "{}", h.read(".env"));
+    let up = h.must_find(&format!("{} up -d --remove-orphans", h.prod_compose()));
+    assert_eq!((env_value(&up, "TAG").as_str(), env_value(&up, "DEV_TAG").as_str()), ("14.360", "14.360"));
     h.ok(&["dev"]);
     assert!(h.out.text().contains("Development:"));
 }
@@ -861,4 +872,411 @@ fn self_update_check_and_delegation() {
     h.ok(&["self-update", "--check"]);
     assert!(h.out.text().contains("Latest:    v1.2.0") && h.out.text().contains("A newer vttctl is available"));
     h.fails(&["self-update", "--version", "nope"], "must look like v1.4.0");
+}
+
+const HOST: &str = "docker run --rm --privileged --pid=host --network=none --label io.vttctl.host=1";
+
+fn host_prefix() -> String {
+    format!("{HOST} {} nsenter -t 1 -m -u -i -n -p -- ", docker::BUSYBOX_IMAGE)
+}
+
+#[test]
+fn service_units_for_systemd_and_openrc() {
+    let host = host_prefix();
+    let mut h = harness("service-systemd");
+    h.write_env("DEFAULT_VER=13.346\n");
+    h.fake.on(&format!("{host}test -x /sbin/openrc-run"), Response::fail("exit 1"));
+    h.ok(&["--yes", "service", "install", "--auto-update"]);
+    let home = h.home.display().to_string();
+    h.must_find(&format!("{host}install -D -m 0644 {home}/systemd/vttctl.service /etc/systemd/system/vttctl.service"));
+    h.must_find(&format!("{host}systemctl daemon-reload"));
+    h.must_find(&format!("{host}systemctl enable --now vttctl-cloudflare.timer vttctl-update.timer"));
+    h.must_find(&format!("{host}systemctl enable vttctl.service"));
+    let unit = h.read("systemd/vttctl.service");
+    for want in
+        [&format!("ExecStart={home}/bin/vttctl --home {home} --yes start"), "Requires=docker.service", "ExecStop="]
+    {
+        assert!(unit.contains(want), "{want}:\n{unit}");
+    }
+
+    // OpenRC (Alpine): an init script run through su as this user.
+    let mut h = harness("service-openrc");
+    h.write_env("DEFAULT_VER=13.346\n");
+    h.fake.on(&format!("{host}test -d /run/systemd/system"), Response::fail("exit 1"));
+    let uid = rustix::process::getuid().as_raw();
+    h.fake.on(&format!("{host}cat /etc/passwd"), Response::out(format!("gm:x:{uid}:1000::/home/gm:/bin/sh\n")));
+    h.ok(&["--yes", "service", "install"]);
+    h.must_find(&format!("{host}install -D -m 0755 {}/systemd/vttctl /etc/init.d/vttctl", h.home.display()));
+    h.must_find(&format!("{host}rc-update add vttctl default"));
+    let script = h.read("systemd/vttctl");
+    assert!(
+        script.starts_with("#!/sbin/openrc-run") && script.contains("need docker") && script.contains(" gm\n"),
+        "{script}"
+    );
+}
+
+#[test]
+fn cloudflare_needs_its_own_proxy() {
+    let mut h = harness("cf-proxy");
+    h.write_env("DEFAULT_VER=13.346\nCLOUDFLARE_ONLY=true\n");
+    h.fails(&["start"], "CLOUDFLARE_ONLY needs TRAEFIK=off or managed");
+}
+
+/// A release mirror: /latest, /dl (good) and /bad (corrupt binary). The
+/// binary is a script that answers `version` and echoes anything else.
+fn release_server(version: &str) -> String {
+    use sha2::Digest;
+    let asset = crate::selfupdate::asset(crate::selfupdate::arch());
+    let bin = format!(
+        "#!/bin/sh\nif [ \"$1\" = version ]; then echo \"vttctl {version} (linux)\"; else echo \"ran $*\"; fi\n"
+    );
+    let sums = format!("{}  {asset}\n", crate::encoding::hex(&sha2::Sha256::digest(bin.as_bytes())));
+    let latest = format!(r#"{{"tag_name":"{version}"}}"#);
+    crate::http::testserver::serve(move |p| match p {
+        "/latest" => (200, latest.clone().into_bytes()),
+        "/dl/checksums.txt" | "/bad/checksums.txt" => (200, sums.clone().into_bytes()),
+        p if p == format!("/dl/{asset}") => (200, bin.clone().into_bytes()),
+        p if p == format!("/bad/{asset}") => (200, format!("{bin}#").into_bytes()),
+        _ => (404, Vec::new()),
+    })
+}
+
+/// The file `name` in the test directory `cli-<dir>` (see `tempdir`), for
+/// `App::executable`, which cannot capture a path.
+fn test_exe(dir: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("vttctl-rs-cli-{dir}-{}", std::process::id())).join("vttctl")
+}
+
+#[test]
+fn self_update_installs_and_replaces_the_running_copy() {
+    let mut h = harness("su");
+    h.write_env("DEFAULT_VER=13.346\n");
+    h.app.version = "v1.0.0".into();
+    h.app.runner = Arc::new(crate::execx::Os);
+    let srv = release_server("v1.2.0");
+    h.app.release_api = format!("{srv}/latest");
+    h.app.release_base = format!("{srv}/bad");
+    h.fails(&["self-update", "--verify", "skip"], "checksum mismatch");
+    let bin = h.home.join("bin/vttctl");
+    assert!(!bin.exists(), "corrupt binary left in place");
+
+    crate::testutil::tempdir("cli-su-self");
+    let me = test_exe("su-self");
+    fs::write(&me, "old").unwrap();
+    h.app.executable = Some(|| Ok(test_exe("su-self")));
+    h.app.release_base = format!("{srv}/dl");
+    h.ok(&["self-update", "--verify", "skip"]);
+    assert_eq!(h.read("bin/vttctl.version"), "v1.2.0\n");
+    assert!(fs::read_to_string(&me).unwrap().contains("vttctl v1.2.0"), "running copy not updated");
+    let ran = format!("ran --home {} refresh", h.home.display());
+    assert!(h.out.text().contains(&ran), "refresh not run with the new binary:\n{}", h.out.text());
+
+    // An older vttctl never replaces the newer home binary.
+    fs::write(&me, "older").unwrap();
+    h.app.version = "v1.1.0".into();
+    h.app.install_agent_binary().unwrap();
+    assert!(fs::read_to_string(&bin).unwrap().contains("v1.2.0"), "downgraded the home binary");
+}
+
+/// Runs commands for real and records whether the installation lock was
+/// free when `refresh` started.
+struct LockProbe {
+    path: PathBuf,
+    free: std::sync::Mutex<Vec<bool>>,
+}
+
+impl Runner for LockProbe {
+    fn run(&self, ctx: &Ctx, c: Cmd<'_>) -> anyhow::Result<()> {
+        if c.args.last().is_some_and(|a| a == "refresh") {
+            self.free.lock().unwrap().push(crate::lock::acquire(&self.path, "probe").is_ok());
+        }
+        crate::execx::Os.run(ctx, c)
+    }
+    fn output(&self, ctx: &Ctx, c: Cmd<'_>) -> anyhow::Result<Vec<u8>> {
+        crate::execx::Os.output(ctx, c)
+    }
+    fn look_path(&self, name: &str) -> anyhow::Result<PathBuf> {
+        crate::execx::Os.look_path(name)
+    }
+}
+
+#[test]
+fn self_update_hands_the_lock_to_refresh() {
+    let mut h = harness("su-lock");
+    h.write_env("DEFAULT_VER=13.346\n");
+    h.app.version = "v1.0.0".into();
+    let probe = Arc::new(LockProbe { path: h.home.join("vttctl.lock"), free: Default::default() });
+    h.app.runner = probe.clone();
+    let srv = release_server("v1.2.0");
+    h.app.release_api = format!("{srv}/latest");
+    h.app.release_base = format!("{srv}/dl");
+    h.ok(&["self-update", "--verify", "skip"]);
+    assert_eq!(*probe.free.lock().unwrap(), [true], "refresh ran while self-update held the lock");
+}
+
+#[test]
+fn delegates_to_a_newer_home_binary() {
+    let mut h = harness("delegate");
+    h.write_env("DEFAULT_VER=13.346\n");
+    h.app.version = "v1.0.0".into();
+    h.ok(&["version"]);
+    let bin = h.home.join("bin/vttctl");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, "#!/bin/sh\necho \"$VTTCTL_NO_DELEGATE $VTTCTL_PATH_BINARY $*\"\n").unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(h.home.join("bin/vttctl.version"), "v1.3.0\n").unwrap();
+    crate::testutil::tempdir("cli-delegate-self");
+    let me = test_exe("delegate-self");
+    fs::write(&me, "x").unwrap();
+    h.app.executable = Some(|| Ok(test_exe("delegate-self")));
+    let me = fs::canonicalize(&me).unwrap();
+    assert_eq!(h.app.delegate_to(), Some((bin.clone(), me.clone())));
+    // The newer binary gets the same arguments, and this copy's path.
+    h.app.args = vec!["--home".into(), "/h".into(), "info".into()];
+    let out = h.app.delegate_command(&bin, &me).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("1 {} --home /h info\n", me.display()));
+    // Not with the same version, nor when the home binary cannot run.
+    h.app.version = "v1.3.0".into();
+    assert_eq!(h.app.delegate_to(), None);
+    h.app.version = "v1.0.0".into();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(h.app.delegate_to(), None);
+}
+
+#[test]
+fn troubleshoot_writes_the_report() {
+    let mut h = harness("troubleshoot");
+    h.write_env("DEFAULT_VER=13.346\nHOSTNAME=vtt\nDOMAIN=example.com\n");
+    let status = r#"{"active":true,"version":"13.346","world":"w1"}"#;
+    let srv = crate::http::testserver::serve(move |_| (200, status.into()));
+    h.app.status_url = format!("{srv}/api/status");
+    let label = "label=com.docker.compose.project=foundryvtt_prod";
+    h.fake.on(
+        &format!("docker ps -a --filter {label} --format"),
+        Response::out("a1|app|running|Up 2 hours\nw1|web|running|Up 2 hours\nu1|auth|running|Up 2 hours\n"),
+    );
+    h.fake.on("docker exec", Response::out(status));
+    h.fake.on(
+        &format!("docker ps --filter {label} --filter label=com.docker.compose.service=web"),
+        Response::out("w1\n"),
+    );
+    h.app.screenshot = Some(Arc::new(|_, _, path| Ok(fs::write(path, "png")?)));
+    h.ok(&["version"]); // loads paths and config
+    let addr = srv.trim_start_matches("http://").to_string();
+    let rep = h
+        .app
+        .troubleshoot_with(&Ctx::background(), true, |env| {
+            // vtt.example.com is the test server.
+            let (a, base) = (addr.clone(), srv.clone());
+            env.lookup_host = Box::new(|_, _| Ok(vec!["127.0.0.1".into()]));
+            env.dial = Box::new(move |ctx, _| crate::troubleshoot::dial(ctx, &a));
+            env.http = Box::new(move |ctx, _| crate::troubleshoot::http_get(ctx, &base));
+        })
+        .unwrap();
+    let out = crate::troubleshoot::format_report(&rep, &h.app.troubleshoot_dir());
+    for want in [
+        "[OK  ] Containers",
+        "[OK  ] FoundryVTT inside Docker",
+        "[OK  ] HTTP answer at http://vtt.example.com:30000",
+        "Players can reach FoundryVTT",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in\n{out}");
+    }
+    let json = h.read("troubleshoot/report.json");
+    assert!(json.contains(r#""screenshot": "screenshot.png""#) && json.contains(r#""ok": true"#), "{json}");
+    // The command itself fails when a layer is broken (no such host here).
+    h.app.lookup_host = |_, _| anyhow::bail!("no such host");
+    h.write_env("DEFAULT_VER=13.346\nHOSTNAME=vtt\nDOMAIN=does-not-exist.invalid\n");
+    assert!(h.run(&["troubleshoot", "--json"]).is_err());
+}
+
+fn overview_docker_calls(h: &mut H) -> Vec<String> {
+    h.ok(&["version"]); // loads paths and config
+    h.fake.clear();
+    h.app.overview().get(&Ctx::background()).unwrap();
+    h.fake.commands().into_iter().filter(|c| c.starts_with("docker ")).collect()
+}
+
+#[test]
+fn overview_docker_calls_do_not_grow_with_backups() {
+    let mut counts = Vec::new();
+    for n in [1, 12] {
+        let mut h = harness(&format!("overview-{n}"));
+        h.write_env("DEFAULT_VER=13.351\n");
+        let dir = h.home.join("backups/FoundryVTT");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(h.home.join("FoundryVTT")).unwrap();
+        let compat = crate::assets::home("FoundryVTT/foundryvtt.json").unwrap();
+        fs::write(h.home.join("FoundryVTT/foundryvtt.json"), compat).unwrap();
+        for i in 1..=n {
+            fs::write(dir.join(format!("foundry_userdata_13.351-202612{i:02}.tar")), "x").unwrap();
+        }
+        let calls = overview_docker_calls(&mut h);
+        assert_eq!(calls.iter().filter(|c| c.starts_with("docker image ls")).count(), 1, "{calls:?}");
+        counts.push(calls.len());
+    }
+    assert!(counts[0] == counts[1] && counts[0] <= 8, "docker calls with 1 and 12 backups: {counts:?}");
+}
+
+/// A Fake whose commands take a while.
+struct Slow(Arc<Fake>, std::time::Duration);
+
+impl Runner for Slow {
+    fn run(&self, ctx: &Ctx, c: Cmd<'_>) -> anyhow::Result<()> {
+        std::thread::sleep(self.1);
+        self.0.run(ctx, c)
+    }
+    fn output(&self, ctx: &Ctx, c: Cmd<'_>) -> anyhow::Result<Vec<u8>> {
+        std::thread::sleep(self.1);
+        self.0.output(ctx, c)
+    }
+    fn look_path(&self, name: &str) -> anyhow::Result<PathBuf> {
+        self.0.look_path(name)
+    }
+}
+
+#[test]
+fn overview_queries_run_concurrently() {
+    let mut h = harness("overview-slow");
+    h.write_env("DEFAULT_VER=13.351\n");
+    let d = std::time::Duration::from_millis(300);
+    h.app.runner = Arc::new(Slow(h.fake.clone(), d));
+    h.ok(&["version"]);
+    h.fake.clear();
+    let start = std::time::Instant::now();
+    h.app.overview().get(&Ctx::background()).unwrap();
+    let took = start.elapsed();
+    let n = h.fake.commands().iter().filter(|c| c.starts_with("docker ")).count() as u32;
+    assert!(n >= 4 && took < d * (n - 1), "{n} docker commands took {took:?} (sequential: {:?})", d * n);
+}
+
+#[test]
+fn backup_refused_without_disk_space() {
+    let mut h = harness("nospace");
+    h.write_env("DEFAULT_VER=13.346\n");
+    let _ = h.run(&["validate"]);
+    let ro = format!("docker run --rm -v foundryvtt_UserData:/source:ro {}", docker::BUSYBOX_IMAGE);
+    h.fake.on(&format!("{ro} du"), Response::out("9999999999999\t/source\n"));
+    h.fake.on(&ro, Response::out(tar_bytes(&[("source/Data/worlds/x.db", "")])));
+    h.fails(&["backup", "--stop"], "not enough disk space");
+    assert!(!h.fake.commands().iter().any(|c| c.contains(" stop app")), "stopped for a backup that cannot fit");
+    let left: Vec<_> = fs::read_dir(h.home.join("backups/FoundryVTT"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".tar"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn download_extracts_and_hides_the_token() {
+    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in [
+        ("package.json", r#"{"name":"foundryvtt","version":"13.346.0","release":{"generation":13,"build":346}}"#),
+        ("main.js", "//"),
+        ("license.html", "<html></html>"),
+    ] {
+        zw.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zw, body.as_bytes()).unwrap();
+    }
+    let data = zw.finish().unwrap().into_inner();
+    let srv = crate::http::testserver::serve(move |p| {
+        if p.ends_with("verify=SECRET-TOKEN") { (200, data.clone()) } else { (403, Vec::new()) }
+    });
+    let mut h = harness("download-ok");
+    h.write_env("");
+    let _ = h.run(&["validate"]); // directories and foundryvtt.json
+    let ctx = Ctx::background();
+    let v = h.app.fetch_release(&ctx, &format!("{srv}/releases/download?verify=SECRET-TOKEN"));
+    assert_eq!(v.unwrap(), "13.346");
+    for f in
+        ["downloads/FoundryVTT-Node-13.346.zip", "FoundryVTT/13.346/package.json", "FoundryVTT/13.346/topdirsize.sh"]
+    {
+        assert!(h.home.join(f).exists(), "{f}");
+    }
+    let e = h.app.fetch_release(&ctx, &format!("{srv}/releases/download?verify=EXPIRED")).unwrap_err();
+    let msg = format!("{e:#}");
+    assert!(msg.contains("expire") && !msg.contains("EXPIRED"), "{msg}");
+    assert!(!h.err.text().contains("SECRET-TOKEN"), "token logged:\n{}", h.err.text());
+    let partial = fs::read_dir(h.home.join("downloads"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".partial"));
+    assert!(!partial, "leftover .partial");
+}
+
+/// An App whose prompts read `answers`.
+fn answering(answers: &str) -> App {
+    let mut a = App::test("t", Arc::new(Fake::new()));
+    let input = std::io::Cursor::new(answers.as_bytes().to_vec());
+    a.prompt = prompt::Prompter::new(input, std::io::sink(), false);
+    a.prompt.interactive = !answers.is_empty();
+    a
+}
+
+fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Checks a choice: `want` is the answer, or the error when it starts
+/// with "--".
+fn check_choice(name: &str, got: anyhow::Result<String>, want: &str) {
+    match got {
+        Ok(g) => assert_eq!(g, want, "{name}"),
+        Err(e) => assert!(want.starts_with("--") && e.to_string().contains(want), "{name}: {e:#}"),
+    }
+}
+
+#[test]
+fn choose_network() {
+    let two = Instance { name: "proxy".into(), networks: names(&["a", "b"]), ..Instance::default() };
+    let one = Instance { networks: names(&["web"]), ..Instance::default() };
+    let none = Instance::default();
+    for (name, answers, flag, inst, want) in [
+        ("flag wins", "", "x", Some(&two), "x"),
+        ("no traefik keeps current", "", "", None, "cur"),
+        ("no networks keeps current", "", "", Some(&none), "cur"),
+        ("only network", "", "", Some(&one), "web"),
+        ("asks", "2\n", "", Some(&two), "b"),
+        ("non-interactive needs the flag", "", "", Some(&two), "--network"),
+    ] {
+        let o = TraefikOpts { network: flag.into(), ..TraefikOpts::default() };
+        check_choice(name, answering(answers).choose_network(inst, &o, "cur", !answers.is_empty()), want);
+    }
+}
+
+#[test]
+fn choose_entrypoint() {
+    let ep = |n: &str, a: &str| Entrypoint { name: n.into(), address: a.into() };
+    let inst = Instance { entrypoints: vec![ep("web", ":80"), ep("websecure", ":443")], ..Instance::default() };
+    for (name, answers, flag, inst, want) in [
+        ("flag gets address", "", "web", Some(&inst), ep("web", ":80")),
+        ("unknown flag", "", "other", Some(&inst), ep("other", "")),
+        ("prefers HTTPS", "", "", Some(&inst), ep("websecure", ":443")),
+        ("asks among several", "1\n", "", Some(&inst), ep("web", ":80")),
+        ("asks a name", "edge\n", "", None, ep("edge", "")),
+        ("keeps current", "", "", None, ep("cur", "")),
+    ] {
+        let o = TraefikOpts { entrypoint: flag.into(), ..TraefikOpts::default() };
+        let got = answering(answers).choose_entrypoint(inst, &o, "cur", !answers.is_empty()).unwrap();
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn choose_resolver() {
+    let one = Instance { resolvers: names(&["le"]), ..Instance::default() };
+    let two = Instance { name: "proxy".into(), resolvers: names(&["le", "zerossl"]), ..Instance::default() };
+    for (name, answers, flag, inst, want) in [
+        ("none", "", "none", Some(&one), ""),
+        ("flag", "", "x", Some(&two), "x"),
+        ("only resolver", "", "", Some(&one), "le"),
+        ("asks", "2\n", "", Some(&two), "zerossl"),
+        ("asks, picks none", "3\n", "", Some(&two), ""),
+        ("non-interactive needs the flag", "", "", Some(&two), "--certresolver"),
+        ("no traefik", "", "", None, ""),
+    ] {
+        let o = TraefikOpts { resolver: flag.into(), ..TraefikOpts::default() };
+        check_choice(name, answering(answers).choose_resolver(inst, &o, !answers.is_empty()), want);
+    }
 }

@@ -63,7 +63,7 @@ src/agent/                /admin: action catalog, job API, log viewer, resumable
 src/cloudflare.rs         Cloudflare address list: built-in default, fetch, load/save, always-allowed local ranges
 src/selfupdate.rs         release lookup, download with checksum, cosign verification
 src/service.rs            systemd and OpenRC unit rendering
-src/troubleshoot.rs       layered reachability checks of the public address
+src/troubleshoot/         layered reachability checks of the public address
 src/logx.rs               "[ts] [LEVEL] * msg" log lines and the rotating log file
 src/lock.rs               flock on ~/.vttctl/vttctl.lock: one changing command at a time
 web/                      /admin page (admin.html) and vendored xterm.js and fonts, embedded
