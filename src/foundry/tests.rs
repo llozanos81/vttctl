@@ -20,14 +20,8 @@ fn versions() {
     let mut vs = strings(&["13.346", "9.280", "11.315", "13.33"]);
     sort(&mut vs);
     assert_eq!(vs, strings(&["9.280", "11.315", "13.33", "13.346"]));
-    assert_eq!(
-        parse_backup_name("foundry_userdata_13.346-20260102.tar.gz"),
-        ("13.346".into(), "20260102".into())
-    );
-    assert_eq!(
-        parse_backup_name("random.tar"),
-        (String::new(), String::new())
-    );
+    assert_eq!(parse_backup_name("foundry_userdata_13.346-20260102.tar.gz"), ("13.346".into(), "20260102".into()));
+    assert_eq!(parse_backup_name("random.tar"), (String::new(), String::new()));
     assert!(valid_version("13.346") && !valid_version("13.346.0"));
 }
 
@@ -45,31 +39,14 @@ fn compat_and_listing() {
     for d in ["13.346", "9.280", "templates", "12.331.1"] {
         fs::create_dir(dir.join(d)).unwrap();
     }
-    assert_eq!(
-        extracted_versions(&dir).unwrap(),
-        strings(&["9.280", "12.331.1", "13.346"])
-    );
-    for n in [
-        "FoundryVTT-13.346.zip",
-        "FoundryVTT-Node-12.331.zip",
-        "other.zip",
-    ] {
+    assert_eq!(extracted_versions(&dir).unwrap(), strings(&["9.280", "12.331.1", "13.346"]));
+    for n in ["FoundryVTT-13.346.zip", "FoundryVTT-Node-12.331.zip", "other.zip"] {
         fs::write(dir.join(n), b"").unwrap();
     }
-    assert_eq!(
-        downloaded_versions(&dir).unwrap(),
-        strings(&["12.331", "13.346"])
-    );
-    assert!(
-        find_zip(&dir, "12.331")
-            .unwrap()
-            .ends_with("FoundryVTT-Node-12.331.zip")
-    );
+    assert_eq!(downloaded_versions(&dir).unwrap(), strings(&["12.331", "13.346"]));
+    assert!(find_zip(&dir, "12.331").unwrap().ends_with("FoundryVTT-Node-12.331.zip"));
     let err = find_zip(&dir, "11.315").unwrap_err().to_string();
-    assert!(
-        err.contains("FoundryVTT-Linux-11.315.zip") && err.contains("vttctl download"),
-        "{err}"
-    );
+    assert!(err.contains("FoundryVTT-Linux-11.315.zip") && err.contains("vttctl download"), "{err}");
     assert!(extracted_versions(&dir.join("missing")).unwrap().is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -86,14 +63,8 @@ fn shipped_compat_table() {
 #[test]
 fn parse_package_json_uses_release_block() {
     for (body, want) in [
-        (
-            r#"{"name":"foundryvtt","version":"9.0.0","release":{"generation":9,"build":280}}"#,
-            "9.280",
-        ),
-        (
-            r#"{"name":"foundryvtt","version":"14.371.0","release":{"generation":14,"build":371}}"#,
-            "14.371",
-        ),
+        (r#"{"name":"foundryvtt","version":"9.0.0","release":{"generation":9,"build":280}}"#, "9.280"),
+        (r#"{"name":"foundryvtt","version":"14.371.0","release":{"generation":14,"build":371}}"#, "14.371"),
         (r#"{"name":"foundryvtt","version":"13.346.0"}"#, "13.346"),
     ] {
         assert_eq!(parse_package_json(body.as_bytes()).unwrap(), want, "{body}");
@@ -106,17 +77,7 @@ fn parse_package_json_uses_release_block() {
 fn check_restore_rules() {
     let compat: BTreeMap<i64, Compat> = [(11, 9), (12, 10), (13, 11), (14, 12)]
         .into_iter()
-        .map(|(m, from)| {
-            (
-                m,
-                Compat {
-                    major: m,
-                    nodejs: String::new(),
-                    alpine: String::new(),
-                    migrates_from: from,
-                },
-            )
-        })
+        .map(|(m, from)| (m, Compat { major: m, nodejs: String::new(), alpine: String::new(), migrates_from: from }))
         .collect();
     for (newest, oldest, target, ok) in [
         ("12.343", "12.343", "12.343", true),  // same version
@@ -130,11 +91,7 @@ fn check_restore_rules() {
         ("12.343", "12.343", "15.100", false), // unsupported major
     ] {
         let got = check_restore(&compat, newest, oldest, target);
-        assert_eq!(
-            got.is_ok(),
-            ok,
-            "check_restore({newest}, {oldest} -> {target}) = {got:?}"
-        );
+        assert_eq!(got.is_ok(), ok, "check_restore({newest}, {oldest} -> {target}) = {got:?}");
     }
 }
 

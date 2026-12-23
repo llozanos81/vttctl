@@ -69,10 +69,7 @@ pub struct Lock {
 /// Take the lock at `path` without waiting. `holder` describes the command
 /// (e.g. "restore foo.tar") and is shown to whoever finds the lock taken.
 pub fn acquire(path: &Path, holder: &str) -> Result<Lock, LockError> {
-    let io_err = |what: &str, source| LockError::Io {
-        what: format!("{what} {}", path.display()),
-        source,
-    };
+    let io_err = |what: &str, source| LockError::Io { what: format!("{what} {}", path.display()), source };
     let mut f = OpenOptions::new()
         .read(true)
         .write(true)
@@ -86,17 +83,11 @@ pub fn acquire(path: &Path, holder: &str) -> Result<Lock, LockError> {
         Err(TryLockError::WouldBlock) => {
             let mut b = Vec::new();
             let _ = (&f).take(512).read_to_end(&mut b);
-            return Err(LockError::Busy {
-                holder: String::from_utf8_lossy(&b).trim().to_string(),
-            });
+            return Err(LockError::Busy { holder: String::from_utf8_lossy(&b).trim().to_string() });
         }
         Err(TryLockError::Error(e)) => return Err(io_err("lock", e)),
     }
-    let info = format!(
-        "{holder}, pid {}, since {}\n",
-        std::process::id(),
-        crate::logx::local_now()
-    );
+    let info = format!("{holder}, pid {}, since {}\n", std::process::id(), crate::logx::local_now());
     if f.set_len(0).is_ok() && f.seek(SeekFrom::Start(0)).is_ok() {
         let _ = f.write_all(info.as_bytes());
     }
@@ -119,16 +110,10 @@ mod tests {
         let err = acquire(&path, "backup").unwrap_err();
         assert!(err.is_busy(), "{err}");
         let msg = err.to_string();
-        assert!(
-            msg.starts_with(BUSY) && msg.contains("restore foo.tar") && msg.contains("pid"),
-            "{msg}"
-        );
+        assert!(msg.starts_with(BUSY) && msg.contains("restore foo.tar") && msg.contains("pid"), "{msg}");
         drop(l);
         let _l2 = acquire(&path, "backup").expect("after release");
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

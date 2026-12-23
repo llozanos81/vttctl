@@ -23,8 +23,8 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 | `internal/lock` | `src/lock.rs` | done | `std::fs::File::try_lock` (flock) |
 | `internal/foundry` (versions, table, listings) | `src/foundry/mod.rs` | done | |
 | `internal/foundry` (zip inspect, safe extract) | `src/foundry/zip.rs` | todo | pure-Rust zip and deflate |
-| `internal/execx` | `src/execx.rs` | todo | `std::process`; `Fake` for tests |
-| `internal/config` | `src/config.rs` | todo | own `.env` parser with godotenv's rules |
+| `internal/execx` | `src/execx.rs` | done | `std::process` + `rustix` signals; `Fake` for tests; `ctx::Ctx` replaces `context.Context` |
+| `internal/config` | `src/config/` | done | godotenv-compatible parser; `netip` for prefixes |
 | `internal/prompt` | `src/prompt.rs` | todo | `std::io::IsTerminal` |
 | `internal/sysinfo` | `src/sysinfo.rs` | todo | `/proc`, `/etc/os-release` |
 | `internal/status` | `src/status.rs` | todo | needs the HTTP client |

@@ -13,8 +13,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 static VERSION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\.\d+$").unwrap());
-static VERSION_DIR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\d+\.\d+(\.\d+)?$").unwrap());
+static VERSION_DIR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\.\d+(\.\d+)?$").unwrap());
 // Backup file names: foundry_userdata_<version>-<YYYYMMDD>.tar[.gz|.bz2]
 static BACKUP_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+\.\d{3}").unwrap());
 static BACKUP_DATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-(2\d{7})\.").unwrap());
@@ -55,11 +54,7 @@ pub fn normalize(v: &str) -> Result<String, Error> {
 
 /// The generation number of "13.346".
 pub fn major(v: &str) -> Result<i64, Error> {
-    v.split('.')
-        .next()
-        .unwrap_or("")
-        .parse()
-        .map_err(|_| invalid(v))
+    v.split('.').next().unwrap_or("").parse().map_err(|_| invalid(v))
 }
 
 /// Compare dotted numeric versions; parts that are not numbers count as 0.
@@ -85,14 +80,8 @@ pub fn sort(vs: &mut [String]) {
 /// The version and YYYYMMDD date in a backup file name; missing parts are
 /// empty.
 pub fn parse_backup_name(name: &str) -> (String, String) {
-    let version = BACKUP_VERSION_RE
-        .find(name)
-        .map(|m| m.as_str().to_string())
-        .unwrap_or_default();
-    let date = BACKUP_DATE_RE
-        .captures(name)
-        .map(|c| c[1].to_string())
-        .unwrap_or_default();
+    let version = BACKUP_VERSION_RE.find(name).map(|m| m.as_str().to_string()).unwrap_or_default();
+    let date = BACKUP_DATE_RE.captures(name).map(|c| c[1].to_string()).unwrap_or_default();
     (version, date)
 }
 
@@ -158,10 +147,7 @@ fn list_dir(dir: &Path) -> io::Result<Vec<(String, bool)>> {
         Ok(rd) => rd
             .map(|e| {
                 let e = e?;
-                Ok((
-                    e.file_name().to_string_lossy().into_owned(),
-                    e.file_type()?.is_dir(),
-                ))
+                Ok((e.file_name().to_string_lossy().into_owned(), e.file_type()?.is_dir()))
             })
             .collect(),
     }
@@ -169,11 +155,8 @@ fn list_dir(dir: &Path) -> io::Result<Vec<(String, bool)>> {
 
 /// The `FoundryVTT/<version>` directories, sorted.
 pub fn extracted_versions(foundry_dir: &Path) -> io::Result<Vec<String>> {
-    let mut out: Vec<String> = list_dir(foundry_dir)?
-        .into_iter()
-        .filter(|(n, d)| *d && VERSION_DIR_RE.is_match(n))
-        .map(|(n, _)| n)
-        .collect();
+    let mut out: Vec<String> =
+        list_dir(foundry_dir)?.into_iter().filter(|(n, d)| *d && VERSION_DIR_RE.is_match(n)).map(|(n, _)| n).collect();
     sort(&mut out);
     Ok(out)
 }
@@ -201,10 +184,8 @@ pub fn find_zip(downloads: &Path, version: &str) -> Result<PathBuf, Error> {
 
 /// The versions that have a zip in `downloads`, sorted.
 pub fn downloaded_versions(downloads: &Path) -> io::Result<Vec<String>> {
-    let mut out: Vec<String> = list_dir(downloads)?
-        .into_iter()
-        .filter_map(|(n, _)| ZIP_RE.captures(&n).map(|c| c[1].to_string()))
-        .collect();
+    let mut out: Vec<String> =
+        list_dir(downloads)?.into_iter().filter_map(|(n, _)| ZIP_RE.captures(&n).map(|c| c[1].to_string())).collect();
     sort(&mut out);
     Ok(out)
 }
@@ -230,13 +211,10 @@ struct ReleaseBlock {
 /// The FoundryVTT version in a release's package.json. The `release`
 /// block wins: v9's "version" carries no build number.
 pub fn parse_package_json(data: &[u8]) -> Result<String, Error> {
-    let p: PackageJson = serde_json::from_slice(data)
-        .map_err(|e| Error(format!("package.json is not valid JSON: {e}")))?;
+    let p: PackageJson =
+        serde_json::from_slice(data).map_err(|e| Error(format!("package.json is not valid JSON: {e}")))?;
     if !p.name.to_lowercase().contains("foundry") {
-        return Err(Error(format!(
-            "package.json name {:?} is not FoundryVTT",
-            p.name
-        )));
+        return Err(Error(format!("package.json name {:?} is not FoundryVTT", p.name)));
     }
     if p.release.generation > 0 && p.release.build > 0 {
         return normalize(&format!("{}.{}", p.release.generation, p.release.build));
@@ -254,21 +232,14 @@ pub fn parse_package_json(data: &[u8]) -> Result<String, Error> {
 ///
 /// FoundryVTT migrates data forward when a world is launched but never
 /// backward, and only keeps migrations for a few generations.
-pub fn check_restore(
-    compat: &BTreeMap<i64, Compat>,
-    newest: &str,
-    oldest: &str,
-    target: &str,
-) -> Result<(), Error> {
+pub fn check_restore(compat: &BTreeMap<i64, Compat>, newest: &str, oldest: &str, target: &str) -> Result<(), Error> {
     if !newest.is_empty() && compare(newest, target).is_gt() {
         return Err(Error(format!(
             "the data was written by FoundryVTT {newest}, newer than {target}: FoundryVTT cannot downgrade data; restore into {newest} or newer"
         )));
     }
     let tm = major(target)?;
-    let c = compat
-        .get(&tm)
-        .ok_or_else(|| Error(format!("FoundryVTT {tm} is not supported")))?;
+    let c = compat.get(&tm).ok_or_else(|| Error(format!("FoundryVTT {tm} is not supported")))?;
     if oldest.is_empty() {
         return Ok(());
     }

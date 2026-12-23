@@ -11,6 +11,10 @@
 //! well-known crate, listed in `scripts/c-allowlist.txt`); vttctl's own
 //! code has no `unsafe` and no FFI.
 
+pub mod config;
+pub mod ctx;
+pub mod execx;
 pub mod foundry;
 pub mod lock;
 pub mod logx;
+pub mod netip;

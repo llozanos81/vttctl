@@ -46,9 +46,11 @@ One Rust module per area (the Go package it replaces is in the plan):
 ```text
 src/main.rs               entry point: signals, exit codes, version from the build
 src/cli/                  clap commands, one file per group (setup, release, run, data, info)
-src/config.rs             .env load/validate/save, Paths under ~/.vttctl
+src/config/               .env load/validate/save (godotenv rules), Paths under ~/.vttctl
+src/ctx.rs                deadlines and cancellation (Ctx), passed to all I/O
+src/netip.rs              IP addresses and CIDR prefixes
 src/home.rs               create dirs, sync embedded assets, migrate from a vttctl.sh checkout
-src/execx.rs              Runner trait over std::process, plus Fake for tests
+src/execx.rs              Runner trait over std::process (argv only), plus Fake for tests
 src/docker.rs             docker / docker compose wrappers; contract names live here
 src/foundry/              version parsing, zip inspection, safe extraction, foundryvtt.json
 src/build.rs              Dockerfile and .dockerignore rendering
@@ -273,6 +275,9 @@ if `cargo` is not on `PATH`). Only an allow-listed C crate needs more:
   arguments into the lock file.
 - `src/cli` parses flags and prints. Put logic in the other modules, with
   tests that use `execx::Fake` to assert the exact docker argv.
+- Pass a `&Ctx` (`src/ctx.rs`) to everything that does I/O or runs a
+  process; it carries the deadline and Ctrl-C. Print errors with `{:#}`
+  so the whole chain of context shows (`outer: inner: cause`).
 - Errors carry context (`.with_context(|| format!("extract {v}"))`) and
   reach the user as one readable line. No panics on input, files, network
   or Docker output: no `unwrap`/`expect` outside tests and provable
@@ -298,7 +303,7 @@ if `cargo` is not on `PATH`). Only an allow-listed C crate needs more:
 - Update `CHANGELOG.md` (Keep a Changelog, newest first) for every
   user-visible change.
 - Document new `.env` keys in `README.md`, `dotenv.example` and
-  `src/config.rs`.
+  `src/config/`.
 - Releases: follow Gitflow (see "Branches and releases"). The `vX.Y.Z` tag
   on `main` starts `.github/workflows/release.yml`, which builds, smoke
   tests both architectures and publishes the release.

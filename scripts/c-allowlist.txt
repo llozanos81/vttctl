@@ -2,4 +2,5 @@
 # exists (ADR 0002). One per line: <crate> <reason>. Prefer a pure-Rust
 # crate; check with `cargo tree -i <crate>` who pulls one in.
 #
-# (none yet)
+
+linux-raw-sys  Not C: Rust definitions of Linux kernel constants and structs (no build.rs, no C files), used by rustix to make system calls std lacks (signals to child processes, terminal modes) without libc.

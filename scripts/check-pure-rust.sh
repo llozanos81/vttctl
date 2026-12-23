@@ -28,4 +28,4 @@ if grep -rn --include='*.rs' -E '\bunsafe\b|extern +"C"|#\[link' src | grep -vE 
 	exit 1
 fi
 n=$(printf '%s\n' "$c" | grep -c . || true)
-echo "dependencies: $(printf '%s\n' "$deps" | wc -l) crates, $n with C (all allowed with a reason); no unsafe in vttctl"
+echo "dependencies: $(printf '%s\n' "$deps" | wc -l) crates, $n flagged and allow-listed with a reason; no unsafe in vttctl"

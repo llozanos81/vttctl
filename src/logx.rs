@@ -48,10 +48,7 @@ impl Logger {
     /// A Logger writing to `out`.
     pub fn new(out: impl Write + Send + 'static, color: bool, debug: bool) -> Self {
         Logger {
-            sinks: Mutex::new(Sinks {
-                out: Box::new(out),
-                file: None,
-            }),
+            sinks: Mutex::new(Sinks { out: Box::new(out), file: None }),
             tag: String::new(),
             color,
             debug,
@@ -74,27 +71,15 @@ impl Logger {
     }
 
     fn paint(&self, color: &str, s: &str) -> String {
-        if self.color {
-            format!("{color}{s}{RESET}")
-        } else {
-            s.to_string()
-        }
+        if self.color { format!("{color}{s}{RESET}") } else { s.to_string() }
     }
 
     fn line(&self, level: &str, color: &str, ok: bool, msg: &str) {
         let ts = (self.now)();
-        let suffix = if ok {
-            format!(" [{}]", self.paint(GREEN, "OK"))
-        } else {
-            String::new()
-        };
+        let suffix = if ok { format!(" [{}]", self.paint(GREEN, "OK")) } else { String::new() };
         let mut sinks = self.sinks.lock().unwrap_or_else(|e| e.into_inner());
         // A log line never fails a command.
-        let _ = writeln!(
-            sinks.out,
-            "[{ts}] [{level}] {} {msg}{suffix}",
-            self.paint(color, "*")
-        );
+        let _ = writeln!(sinks.out, "[{ts}] [{level}] {} {msg}{suffix}", self.paint(color, "*"));
         if let Some(f) = sinks.file.as_mut() {
             let plain = if ok { " [OK]" } else { "" };
             let _ = writeln!(f, "[{ts}] [{level}] [{}] * {msg}{plain}", self.tag);
@@ -143,11 +128,7 @@ pub struct LogFile {
 impl LogFile {
     /// A LogFile writing to `path`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        LogFile {
-            path: path.into(),
-            f: None,
-            failed: false,
-        }
+        LogFile { path: path.into(), f: None, failed: false }
     }
 
     fn open(&mut self) -> io::Result<File> {
@@ -166,11 +147,7 @@ impl LogFile {
             rotated.push(".1");
             let _ = fs::rename(&self.path, rotated);
         }
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o640)
-            .open(&self.path)
+        OpenOptions::new().create(true).append(true).mode(0o640).open(&self.path)
     }
 }
 
@@ -258,11 +235,7 @@ mod tests {
         let b = Buf::default();
         let l = Logger::new(b.clone(), true, true);
         l.debug("shown");
-        assert!(
-            b.text().contains(&format!("[DEBUG] {CYAN}*{RESET} shown")),
-            "{}",
-            b.text()
-        );
+        assert!(b.text().contains(&format!("[DEBUG] {CYAN}*{RESET} shown")), "{}", b.text());
     }
 
     #[test]
@@ -270,9 +243,7 @@ mod tests {
         let dir = tempdir("logfile");
         let path = dir.join("logs").join("vttctl.log");
         let term = Buf::default();
-        let l = Logger::new(term.clone(), true, false)
-            .with_file(LogFile::new(&path), "backup")
-            .with_clock(fixed());
+        let l = Logger::new(term.clone(), true, false).with_file(LogFile::new(&path), "backup").with_clock(fixed());
         assert!(!path.exists(), "file created before the first line");
         l.ok("Backup done");
         l.error("oops");
@@ -282,10 +253,7 @@ mod tests {
             "[2026-01-02 03:04:05] [INFO] [backup] * Backup done [OK]\n\
              [2026-01-02 03:04:05] [ERROR] [backup] * oops\n"
         );
-        assert!(
-            term.text().contains("\x1b["),
-            "the terminal lost its colors"
-        );
+        assert!(term.text().contains("\x1b["), "the terminal lost its colors");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -298,15 +266,10 @@ mod tests {
         f.write_all(b"new\n").unwrap();
         drop(f);
         assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
-        assert_eq!(
-            fs::metadata(dir.join("vttctl.log.1")).unwrap().len(),
-            MAX_FILE_SIZE + 1
-        );
+        assert_eq!(fs::metadata(dir.join("vttctl.log.1")).unwrap().len(), MAX_FILE_SIZE + 1);
 
         // No home yet: nothing is created.
-        LogFile::new(dir.join("home/logs/vttctl.log"))
-            .write_all(b"x\n")
-            .unwrap();
+        LogFile::new(dir.join("home/logs/vttctl.log")).write_all(b"x\n").unwrap();
         assert!(!dir.join("home").exists(), "the log created the home");
 
         // A path that cannot be created is ignored.
