@@ -3,7 +3,8 @@
 # 2.17, Alpine's musl). rust-lld, shipped with the toolchain, links arm64
 # without a cross compiler. A crate that compiles C (only if it is in
 # scripts/c-allowlist.txt) needs, on Debian/Ubuntu: musl-tools (musl-gcc,
-# x86_64) and gcc-aarch64-linux-gnu (arm64, set below); qemu-user runs
+# x86_64) and gcc-aarch64-linux-gnu with
+# libc6-dev-arm64-cross (arm64, set below); qemu-user runs
 # the arm64 binary (qemu-aarch64 target/aarch64-unknown-linux-musl/...).
 [target.x86_64-unknown-linux-musl]
 rustflags = ["-C", "target-feature=+crt-static"]

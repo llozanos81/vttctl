@@ -94,7 +94,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: C compilers for allow-listed C crates (ring)
-        run: sudo apt-get install -y --no-install-recommends musl-tools gcc-aarch64-linux-gnu
+        run: sudo apt-get install -y --no-install-recommends musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: arm64

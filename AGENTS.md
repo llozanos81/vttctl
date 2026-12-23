@@ -179,7 +179,7 @@ loop without a deadline. Rerun only the group that failed.
 The Rust toolchain (1.100.1) and the musl targets are pinned in
 `rust-toolchain.toml`; rustup installs them on first use (`. ~/.cargo/env`
 if `cargo` is not on `PATH`). Only an allow-listed C crate needs more:
-`musl-tools`, `gcc-aarch64-linux-gnu`, `cmake`, `pkg-config`, and
+`musl-tools`, `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`, `cmake`, `pkg-config`, and
 `qemu-user` to run the arm64 binary (`.cargo/config.toml`).
 
 ## Safety rules

@@ -96,7 +96,7 @@ gh attestation verify "vttctl_linux_${ARCH}" --repo llozanos81/vttctl
 
 Requires rustup; it installs the toolchain pinned in
 `rust-toolchain.toml`. The allow-listed C crate (ring) also needs
-`musl-tools` (and `gcc-aarch64-linux-gnu` for arm64).
+`musl-tools` (for arm64, also `gcc-aarch64-linux-gnu` and `libc6-dev-arm64-cross`).
 
 ```bash
 git clone https://github.com/llozanos81/vttctl && cd vttctl

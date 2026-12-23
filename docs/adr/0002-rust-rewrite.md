@@ -65,7 +65,7 @@ files under `~/.vttctl`, Docker names, `.env` keys, backup names,
   assembly) needs CPU crypto extensions that supported hosts such as the
   Raspberry Pi 4 lack. `ring` brings `cc` (build only) and `libc` (through
   `getrandom`); all three are in `scripts/c-allowlist.txt`. Building needs
-  `musl-tools` and `gcc-aarch64-linux-gnu`. Revisit when a pure-Rust
+  `musl-tools`, `gcc-aarch64-linux-gnu` and `libc6-dev-arm64-cross`. Revisit when a pure-Rust
   provider is production-ready. rustls deprecates the `ring` provider
   because it has no post-quantum key exchange; the only provider with one
   (`aws-lc-rs`) is a much larger C library, and vttctl's traffic (public
