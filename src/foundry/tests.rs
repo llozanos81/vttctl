@@ -76,8 +76,7 @@ fn compat_and_listing() {
 
 #[test]
 fn shipped_compat_table() {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/home/FoundryVTT/foundryvtt.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/home/FoundryVTT/foundryvtt.json");
     let c = load_compat(&path).unwrap();
     for m in [9, 10, 11, 12, 13] {
         assert!(c.contains_key(&m), "major {m} missing from foundryvtt.json");

@@ -4,7 +4,7 @@
 *.swp
 *.swo
 # Rust build output
-/rust/target/
+/target/
 
 # Go build output
 /dist/

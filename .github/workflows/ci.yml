@@ -49,13 +49,10 @@ jobs:
           args: --build-tags=e2e,integration
 
   rust:
-    # The native Rust port (docs/rust-migration-plan.md): C only where
-    # allow-listed, no unsafe, rustfmt, clippy and tests. rustup on the runner installs the
-    # toolchain pinned in rust/rust-toolchain.toml.
+    # vttctl in Rust (docs/rust-migration-plan.md): C only where
+    # allow-listed, no unsafe, rustfmt, clippy and tests. rustup on the
+    # runner installs the toolchain pinned in rust-toolchain.toml.
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rust
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -13,7 +13,7 @@ strictly necessary.
 
 ## Decision
 
-Port vttctl to Rust in `rust/`, package by package, and ship the Rust binary
+Port vttctl to Rust at the repository root, package by package, and ship the Rust binary
 once it passes the same unit tests and the whole e2e suite. Until then the
 Go binary is the one released.
 
@@ -26,8 +26,8 @@ no C at all):
   `ring`, `aws-lc`, ...) is allowed only when no reasonable pure-Rust
   alternative exists: none is maintained, or the pure-Rust one is not fit
   for the job (for example unaudited cryptography in TLS). Each one is
-  listed in `rust/scripts/c-allowlist.txt` with its reason;
-  `rust/scripts/check-pure-rust.sh` fails CI on any other, directly or
+  listed in `scripts/c-allowlist.txt` with its reason;
+  `scripts/check-pure-rust.sh` fails CI on any other, directly or
   through another crate. A `-sys` crate that contains only Rust (for
   example `linux-raw-sys`, kernel constants) is listed there too, with
   that explanation.
@@ -62,7 +62,7 @@ files under `~/.vttctl`, Docker names, `.env` keys, backup names,
   spike compares a pure-Rust crypto provider with the audited C-backed
   ones (`aws-lc-rs`, `ring`); TLS is the most likely case where C is
   strictly necessary.
-- Contributors need Rust 1.100.1 (pinned in `rust/rust-toolchain.toml`)
+- Contributors need Rust 1.100.1 (pinned in `rust-toolchain.toml`)
   while both implementations exist, and Go until the switch.
 - Since the contract is unchanged, the switch is a minor release; installs
   upgrade with `vttctl self-update` or `install.sh` as usual.

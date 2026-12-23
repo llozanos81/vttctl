@@ -3,22 +3,34 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 ARCHES  := amd64 arm64
 GOFLAGS_BUILD := -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: rust-test rust-lint rust-build build test integration e2e e2e-distros e2e-core e2e-features e2e-bg e2e-status e2e-wait lint docs dist clean
+.PHONY: rust-test rust-lint rust-build go-test go-lint go-integration build test integration e2e e2e-distros e2e-core e2e-features e2e-bg e2e-status e2e-wait lint docs dist clean
+
+# The Go implementation is being removed (docs/rust-migration-plan.md).
+# Until it is gone, lint, test and integration also check what is left of
+# it; build, dist and docs still produce the Go binary until the switch.
+LEGACY_GO := $(wildcard go.mod)
 
 ## build: build ./vttctl for this machine
 build:
 	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -o vttctl ./cmd/vttctl
 
-## test: unit tests with the race detector
-test:
-	go test -race ./...
+## test: unit tests
+test: rust-test $(if $(LEGACY_GO),go-test)
 
 ## integration: tests that need a Docker daemon (throwaway volumes only)
-integration:
+integration: $(if $(LEGACY_GO),go-integration)
+	cargo test --locked -- --ignored integration
+
+## lint: C only where allow-listed, no unsafe, rustfmt and clippy clean
+lint: rust-lint $(if $(LEGACY_GO),go-lint)
+
+go-test:
+	go test -race ./...
+
+go-integration:
 	go test -tags integration ./internal/backup
 
-## lint: formatting, vet and golangci-lint
-lint:
+go-lint:
 	@test -z "$$(gofmt -l .)" || (echo "gofmt needed:"; gofmt -l .; exit 1)
 	go vet ./...
 	golangci-lint run --build-tags=e2e,integration
@@ -74,15 +86,15 @@ E2E_WAIT ?= 10m
 e2e-wait:
 	E2E_RUNS='$(E2E_RUNS)' sh e2e/detach.sh wait $(E2E_WAIT)
 
-## rust-test: tests of the native Rust port (rust/)
 rust-test:
-	cd rust && cargo test --locked
+	cargo test --locked
 
-## rust-lint: C only where allow-listed, no unsafe, rustfmt and clippy clean
 rust-lint:
-	cd rust && sh scripts/check-pure-rust.sh && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+	sh scripts/check-pure-rust.sh
+	cargo fmt --check
+	cargo clippy --locked --all-targets -- -D warnings
 
-## rust-build: static binaries rust/target/{x86_64,aarch64}-unknown-linux-musl/release/vttctl
+## rust-build: static binaries target/{x86_64,aarch64}-unknown-linux-musl/release/vttctl
 RUST_TARGETS ?= x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 rust-build:
-	cd rust && for t in $(RUST_TARGETS); do cargo build --locked --release --target $$t || exit 1; done
+	for t in $(RUST_TARGETS); do cargo build --locked --release --target $$t || exit 1; done

@@ -2,44 +2,46 @@
 
 The decision and its rules are in
 [ADR 0002](adr/0002-rust-rewrite.md): native Rust, C only when strictly
-necessary (listed with its reason in `rust/scripts/c-allowlist.txt`), no
+necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 `unsafe` in vttctl, same behaviour. The Go binary ships until the last phase.
 
 ## How each package is ported
 
-1. Port the Go package to `rust/src/<package>` with the same behaviour and
+1. Port the Go package to `src/` with the same behaviour and
    messages.
 2. Port its Go tests next to it. Tests that use `execx.Fake` assert the
    same docker argv in Rust.
 3. `make rust-lint rust-test` must pass, including
-   `rust/scripts/check-pure-rust.sh`.
+   `scripts/check-pure-rust.sh`.
 4. Tick it in the table below in the same commit.
 
 ## Status
 
-| Go package | Rust module | Status | Notes |
+| Go package | Rust (final path) | Status | Notes |
 |---|---|---|---|
-| `internal/logx` | `logx` | done | `jiff` for local time (pure Rust) |
-| `internal/lock` | `lock` | done | `std::fs::File::try_lock` (flock) |
-| `internal/foundry` (versions, table, listings) | `foundry` | done | |
-| `internal/foundry` (zip inspect, safe extract) | `foundry::zip` | todo | `zip` without default features + `flate2`/`miniz_oxide` |
-| `internal/execx` | `execx` | todo | `std::process`; `Fake` for tests |
-| `internal/config` | `config` | todo | own `.env` parser with godotenv's rules |
-| `internal/prompt` | `prompt` | todo | `std::io::IsTerminal` |
-| `internal/sysinfo` | `sysinfo` | todo | `/proc`, `/etc/os-release` |
-| `internal/status` | `status` | todo | needs the HTTP client |
-| `internal/service` | `service` | todo | systemd and OpenRC units |
-| `internal/build` | `build` | todo | goldens decide the template engine |
-| `internal/cloudflare` | `cloudflare` | todo | |
-| `internal/home` | `home` | todo | assets embedded with `include_bytes!` |
-| `internal/docker` | `docker` | todo | the `docker` CLI with argv |
-| `internal/backup` | `backup` | todo | own tar reader/writer, `flate2`, pure-Rust bzip2 |
-| `internal/auth` | `auth` | todo | htpasswd checks, lockout |
-| `internal/traefik` | `traefik` | todo | |
-| `internal/troubleshoot` | `troubleshoot` | todo | its websocket client is already hand-written |
-| `internal/selfupdate` | `selfupdate` | todo | HTTPS; cosign stays an external program |
-| `internal/agent` | `agent` | todo | `std::net` HTTP server, uploads, SSE, terminals |
-| `internal/cli`, `cmd/vttctl` | `cli`, `main` | todo | `clap`; `docs/commands.md` must not change |
+| `internal/logx` | `src/logx.rs` | done | `jiff` for local time (pure Rust) |
+| `internal/lock` | `src/lock.rs` | done | `std::fs::File::try_lock` (flock) |
+| `internal/foundry` (versions, table, listings) | `src/foundry/mod.rs` | done | |
+| `internal/foundry` (zip inspect, safe extract) | `src/foundry/zip.rs` | todo | pure-Rust zip and deflate |
+| `internal/execx` | `src/execx.rs` | todo | `std::process`; `Fake` for tests |
+| `internal/config` | `src/config.rs` | todo | own `.env` parser with godotenv's rules |
+| `internal/prompt` | `src/prompt.rs` | todo | `std::io::IsTerminal` |
+| `internal/sysinfo` | `src/sysinfo.rs` | todo | `/proc`, `/etc/os-release` |
+| `internal/status` | `src/status.rs` | todo | needs the HTTP client |
+| `internal/service` | `src/service.rs` | todo | systemd and OpenRC units |
+| `internal/build` | `src/build.rs` | todo | goldens decide the template engine |
+| `internal/cloudflare` | `src/cloudflare.rs` | todo | |
+| `internal/home` | `src/home.rs` | todo | assets embedded with `include_bytes!` |
+| `internal/docker` | `src/docker.rs` | todo | the `docker` CLI with argv |
+| `internal/backup` | `src/backup/` | todo | own tar reader/writer, pure-Rust gzip and bzip2 |
+| `internal/auth` | `src/auth.rs` | todo | htpasswd checks, lockout |
+| `internal/traefik` | `src/traefik.rs` | todo | |
+| `internal/troubleshoot` | `src/troubleshoot.rs` | todo | its websocket client is already hand-written |
+| `internal/selfupdate` | `src/selfupdate.rs` | todo | HTTPS; cosign stays an external program |
+| `internal/agent` (+ `web/`) | `src/agent/`, `web/` | todo | `std::net` HTTP server, uploads, SSE, terminals |
+| `internal/cli`, `cmd/vttctl` | `src/cli/`, `src/main.rs` | todo | `clap`; `docs/commands.md` must not change |
+| `e2e/` (Go) | `tests/e2e/` | todo | same groups, detached runs and cleanup |
+| Makefile, CI, release, `go.mod` | Cargo only | todo | last: release builds the Rust binaries, Go removed |
 
 ## Phases
 
@@ -56,7 +58,8 @@ necessary (listed with its reason in `rust/scripts/c-allowlist.txt`), no
 5. **Servers:** `auth` (`serve-auth`) and `agent` (`serve`, `/admin`).
 6. **CLI:** every command and flag with `clap`; `make docs` from the Rust
    binary must produce the same `docs/commands.md`.
-7. **Switch:** the e2e suite runs against the Rust binary
-   (`make e2e-distros e2e-core e2e-features`), `make dist` and the release
-   workflow build the Rust binaries under the same asset names, and the Go
-   code is removed. Released as the next minor version.
+7. **Switch:** the e2e suite, ported to Rust, runs against the Rust
+   binary (`make e2e-distros e2e-core e2e-features`); `make dist` and the
+   release workflow build the Rust binaries under the same asset names;
+   all Go code, `go.mod`, `go.sum` and the Go CI steps are removed.
+   Released as the next minor version.
