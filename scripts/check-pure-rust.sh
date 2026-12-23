@@ -23,7 +23,9 @@ if [ -n "$bad" ]; then
 	echo "use a pure-Rust crate, or add it there with the reason C is strictly necessary (cargo tree -i <crate>)" >&2
 	exit 1
 fi
-if grep -rn --include='*.rs' -E '\bunsafe\b|extern +"C"|#\[link' src | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
+# The unsafe keyword (blocks, fns, impls, traits, extern blocks), not the
+# word in messages; Cargo.toml forbids unsafe_code anyway.
+if grep -rn --include='*.rs' -E '\bunsafe[[:space:]]*(\{|fn\b|impl\b|trait\b|extern\b)|extern +"C"|#\[link' src build.rs tests | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
 	echo "unsafe code and FFI are not allowed in vttctl's own code" >&2
 	exit 1
 fi
