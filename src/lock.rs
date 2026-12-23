@@ -59,11 +59,19 @@ impl std::error::Error for LockError {
     }
 }
 
-/// A held lock, released when dropped (closing the descriptor releases the
-/// flock).
+/// A held lock, released when dropped.
 #[derive(Debug)]
 pub struct Lock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for Lock {
+    /// Unlocks explicitly: closing the descriptor is not enough while a
+    /// child process another thread is starting still has a copy of it
+    /// (between fork and exec), and the next command would find it busy.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take the lock at `path` without waiting. `holder` describes the command
@@ -91,7 +99,7 @@ pub fn acquire(path: &Path, holder: &str) -> Result<Lock, LockError> {
     if f.set_len(0).is_ok() && f.seek(SeekFrom::Start(0)).is_ok() {
         let _ = f.write_all(info.as_bytes());
     }
-    Ok(Lock { _file: f })
+    Ok(Lock { file: f })
 }
 
 #[cfg(test)]
@@ -111,8 +119,12 @@ mod tests {
         assert!(err.is_busy(), "{err}");
         let msg = err.to_string();
         assert!(msg.starts_with(BUSY) && msg.contains("restore foo.tar") && msg.contains("pid"), "{msg}");
+        // A copy of the descriptor, as a child holds between fork and exec,
+        // does not keep the lock.
+        let copy = l.file.try_clone().unwrap();
         drop(l);
         let _l2 = acquire(&path, "backup").expect("after release");
+        drop(copy);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(dir).unwrap();
     }
