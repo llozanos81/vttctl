@@ -4,9 +4,9 @@
 # (which would leave a Docker-in-Docker daemon behind until the next run
 # reaps it).
 #
-#   sh e2e/detach.sh start [target]   start `make <target>` (default e2e)
-#   sh e2e/detach.sh status           state, results so far, end of the log
-#   sh e2e/detach.sh wait [duration]  wait at most duration (default 10m,
+#   sh tests/e2e/detach.sh start [target]   start `make <target>` (default e2e)
+#   sh tests/e2e/detach.sh status           state, results so far, end of the log
+#   sh tests/e2e/detach.sh wait [duration]  wait at most duration (default 10m,
 #                                     units s/m/h); exit 0 on success, 1 on
 #                                     failure, 2 while it still runs
 #
@@ -105,7 +105,7 @@ wait)
 	exit 1
 	;;
 *)
-	echo "usage: sh e2e/detach.sh start [target] | status | wait [duration]" >&2
+	echo "usage: sh tests/e2e/detach.sh start [target] | status | wait [duration]" >&2
 	exit 2
 	;;
 esac

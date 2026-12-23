@@ -16,6 +16,13 @@ path = "src/main.rs"
 
 # Pure Rust by default; C only when strictly necessary, listed with its
 # reason in scripts/c-allowlist.txt (scripts/check-pure-rust.sh enforces it).
+# The end-to-end suite has its own runner (go test -v style output) and runs
+# only with VTTCTL_E2E=1 (make e2e).
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+harness = false
+
 [dependencies]
 anyhow = "1"
 bzip2 = "0.6"
