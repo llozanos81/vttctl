@@ -300,6 +300,7 @@ impl App {
         d.stdin = Some(self.stdin.clone());
         d.stdout = self.stdout.clone();
         d.stderr = self.stderr.clone();
+        d.stdio = self.stdio_prompt;
         if self.cfg.cloudflare_only
             && let Ok(l) = cloudflare::load(&self.paths.cloudflare_ips())
         {

@@ -35,6 +35,11 @@ pub struct Cmd<'a> {
     /// Standard error; none means `/dev/null` for [`Runner::run`], and is
     /// captured into the error by [`Runner::output`].
     pub stderr: Option<&'a mut (dyn Write + Send)>,
+    /// Give the command this process's own standard input, output and
+    /// error (the file descriptors, not copies through pipes), so a
+    /// terminal stays a terminal: `docker exec -it` needs one. `stdin`,
+    /// `stdout` and `stderr` are then ignored by [`Runner::run`].
+    pub inherit_stdio: bool,
 }
 
 impl<'a> Cmd<'a> {
@@ -72,6 +77,12 @@ impl<'a> Cmd<'a> {
     /// Write standard error to `w`.
     pub fn stderr(mut self, w: &'a mut (dyn Write + Send)) -> Self {
         self.stderr = Some(w);
+        self
+    }
+
+    /// Use this process's own standard streams (see `inherit_stdio`).
+    pub fn inherit_stdio(mut self) -> Self {
+        self.inherit_stdio = true;
         self
     }
 
@@ -220,11 +231,17 @@ impl Os {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
             cmd.env(k, v);
         }
-        let Cmd { stdin, stdout, stderr, .. } = c;
-        let piped = |on: bool| if on { Stdio::piped() } else { Stdio::null() };
-        cmd.stdin(piped(stdin.is_some()));
-        cmd.stdout(piped(capture || stdout.is_some()));
-        cmd.stderr(piped(capture || stderr.is_some()));
+        let Cmd { stdin, stdout, stderr, inherit_stdio, .. } = c;
+        let (stdin, stdout, stderr) = if inherit_stdio && !capture {
+            cmd.stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            (None, None, None)
+        } else {
+            let piped = |on: bool| if on { Stdio::piped() } else { Stdio::null() };
+            cmd.stdin(piped(stdin.is_some()));
+            cmd.stdout(piped(capture || stdout.is_some()));
+            cmd.stderr(piped(capture || stderr.is_some()));
+            (stdin, stdout, stderr)
+        };
         let mut child = cmd.spawn().map_err(|e| {
             let reason = if e.kind() == io::ErrorKind::NotFound {
                 format!("exec: {:?}: executable file not found in $PATH", c.name)
@@ -372,6 +389,8 @@ pub struct Call {
     pub env: Vec<String>,
     /// Everything it would have read on standard input.
     pub stdin: Vec<u8>,
+    /// Whether it got this process's own standard streams.
+    pub inherit_stdio: bool,
 }
 
 impl Call {
@@ -519,7 +538,7 @@ impl Fake {
         if let Some(r) = c.stdin {
             let _ = r.read_to_end(&mut stdin);
         }
-        let call = Call { name: c.name, args: c.args, env: c.env, stdin };
+        let call = Call { name: c.name, args: c.args, env: c.env, stdin, inherit_stdio: c.inherit_stdio };
         let line = call.line();
         let mut st = self.lock();
         st.calls.push(call);

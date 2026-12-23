@@ -48,6 +48,7 @@ fn fake_client(f: &Arc<Fake>) -> Client {
         stdin: None,
         stdout: Out::sink(),
         stderr: Out::sink(),
+        stdio: false,
         cloudflare: Vec::new(),
         socket: "/var/run/docker.sock".into(),
         socket_gid: 0,

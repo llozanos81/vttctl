@@ -153,6 +153,10 @@ pub struct Client {
     pub cfg: Config,
     /// Attached to interactive commands.
     pub stdin: Option<Input>,
+    /// Interactive commands (`exec -it`, the shell) get this process's own
+    /// terminal instead of `stdin`, `stdout` and `stderr`: docker refuses
+    /// `-it` when its input is a pipe.
+    pub stdio: bool,
     /// Streamed command output.
     pub stdout: Out,
     /// Streamed command errors.
@@ -182,6 +186,7 @@ impl Client {
             stdin: Some(Input::stdin()),
             stdout: Out::stdout(),
             stderr: Out::stderr(),
+            stdio: true,
             cloudflare: Vec::new(),
             socket_gid: socket_gid(&sock),
             socket: sock,
@@ -342,7 +347,9 @@ impl Client {
         let (mut o, mut e) = (self.stdout.clone(), self.stderr.clone());
         let mut input = self.stdin.clone();
         let mut c = Cmd::new("docker", argv).stdout(&mut o).stderr(&mut e);
-        if let Some(i) = input.as_mut() {
+        if self.stdio {
+            c = c.inherit_stdio();
+        } else if let Some(i) = input.as_mut() {
             c = c.stdin(i);
         }
         self.runner.run(ctx, c)
@@ -1019,12 +1026,30 @@ mod tests {
             stdin: None,
             stdout: Out::sink(),
             stderr: Out::sink(),
+            stdio: false,
             cloudflare: Vec::new(),
             socket: "/run/user/1000/docker.sock".into(),
             socket_gid: 998,
             uid: 1000,
             gid: 1000,
         }
+    }
+
+    #[test]
+    fn interactive_commands_get_the_terminal() {
+        let f = Arc::new(Fake::new());
+        let mut c = client(&f);
+        c.stdin = Some(Input::new(std::io::Cursor::new(b"ls\n".to_vec())));
+        c.shell(&Ctx::background(), "abc", CONTAINER_HOME).unwrap();
+        let call = f.calls().pop().unwrap();
+        assert!(!call.inherit_stdio && call.stdin == b"ls\n");
+        // On the real terminal, docker exec -it gets the file descriptors
+        // themselves: through a pipe it refuses to start.
+        c.stdio = true;
+        c.exec(&Ctx::background(), "abc", true, &["pm2", "monit"]).unwrap();
+        let call = f.calls().pop().unwrap();
+        assert_eq!(call.line(), "docker exec -it abc pm2 monit");
+        assert!(call.inherit_stdio && call.stdin.is_empty());
     }
 
     #[test]
