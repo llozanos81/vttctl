@@ -1,11 +1,17 @@
 # Static Linux binaries like the Go ones: the musl targets bundle their C
 # runtime, so the binary runs on every supported host (CentOS 7's glibc
 # 2.17, Alpine's musl). rust-lld, shipped with the toolchain, links arm64
-# without a cross compiler. A crate that compiles C would also need
-# musl-tools and gcc-aarch64-linux-gnu (see c-allowlist.txt).
+# without a cross compiler. A crate that compiles C (only if it is in
+# scripts/c-allowlist.txt) needs, on Debian/Ubuntu: musl-tools (musl-gcc,
+# x86_64) and gcc-aarch64-linux-gnu (arm64, set below); qemu-user runs
+# the arm64 binary (qemu-aarch64 target/aarch64-unknown-linux-musl/...).
 [target.x86_64-unknown-linux-musl]
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+# The C compiler the cc crate uses for arm64 musl builds.
+CC_aarch64_unknown_linux_musl = "aarch64-linux-gnu-gcc"

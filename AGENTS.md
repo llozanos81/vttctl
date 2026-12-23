@@ -261,7 +261,9 @@ vttctl is being ported to native Rust ([ADR 0002](docs/adr/0002-rust-rewrite.md)
 - Release binaries are static (`*-unknown-linux-musl`, see
   `rust/.cargo/config.toml`) so they run on every supported host, like the
   Go ones. Toolchain and targets are pinned in `rust/rust-toolchain.toml`;
-  rustup installs them on first use.
+  rustup installs them on first use. Only an allow-listed C crate needs
+  more: `musl-tools`, `gcc-aarch64-linux-gnu`, `cmake`, `pkg-config`, and
+  `qemu-user` to run the arm64 binary (`rust/.cargo/config.toml`).
 - Port a Go package with its tests and keep its behaviour, messages and
   the compatibility contract. Update the status table in the plan.
 - Until the switch, fixes and features go into the Go code first; port
