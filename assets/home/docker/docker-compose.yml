@@ -4,7 +4,7 @@ services:
     ddb:
       restart: unless-stopped
       # Images are pinned by digest; Dependabot proposes updates.
-      image: ghcr.io/mrprimate/ddb-proxy:0.0.28@sha256:243a51d6c1537f054c19c9401bc1568a17d7c3c67cb34a69bc27974ae0a94be7
+      image: ghcr.io/mrprimate/ddb-proxy:0.0.29@sha256:7d39e0f3b7e00e9c813d12199b8f43f6f384610e3cef91d986b64e48c569129a
       environment:
           - PORT=3000
       ports:
