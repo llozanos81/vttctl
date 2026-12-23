@@ -3,7 +3,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 ARCHES  := amd64 arm64
 GOFLAGS_BUILD := -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: build test integration e2e e2e-distros e2e-core e2e-features e2e-bg e2e-status e2e-wait lint docs dist clean
+.PHONY: rust-test rust-lint rust-build build test integration e2e e2e-distros e2e-core e2e-features e2e-bg e2e-status e2e-wait lint docs dist clean
 
 ## build: build ./vttctl for this machine
 build:
@@ -73,3 +73,15 @@ e2e-status:
 E2E_WAIT ?= 10m
 e2e-wait:
 	E2E_RUNS='$(E2E_RUNS)' sh e2e/detach.sh wait $(E2E_WAIT)
+
+## rust-test: tests of the native Rust port (rust/)
+rust-test:
+	cd rust && cargo test --locked
+
+## rust-lint: the Rust port is pure Rust (no C, no unsafe), rustfmt and clippy clean
+rust-lint:
+	cd rust && sh scripts/check-pure-rust.sh && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+
+## rust-build: rust/target/release/vttctl
+rust-build:
+	cd rust && cargo build --locked --release

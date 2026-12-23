@@ -1,0 +1,38 @@
+[package]
+name = "vttctl"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Install and run FoundryVTT on a Linux host with Docker (native Rust port)"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vttctl"
+path = "src/main.rs"
+
+# Pure Rust only: no C libraries, no -sys crates, no build scripts that
+# compile C (scripts/check-pure-rust.sh enforces it).
+[dependencies]
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -3,6 +3,9 @@
 .vscode/
 *.swp
 *.swo
+# Rust build output
+/rust/target/
+
 # Go build output
 /dist/
 /vttctl
