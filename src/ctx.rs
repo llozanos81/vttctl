@@ -62,6 +62,12 @@ impl Ctx {
         self.cancelled.store(true, Ordering::SeqCst);
     }
 
+    /// The shared cancellation flag, for a signal handler that cancels
+    /// this context (and every clone) by setting it.
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
     /// Why the context ended, if it has.
     pub fn done(&self) -> Option<Done> {
         if self.cancelled.load(Ordering::SeqCst) {

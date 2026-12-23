@@ -16,6 +16,7 @@ pub mod assets;
 pub mod auth;
 pub mod backup;
 pub mod build;
+pub mod cli;
 pub mod cloudflare;
 pub mod config;
 pub mod ctx;

@@ -6,5 +6,5 @@
 linux-raw-sys  Not C: Rust definitions of Linux kernel constants and structs (no build.rs, no C files), used by rustix to make system calls std lacks (signals to child processes, terminal modes) without libc.
 ring    HTTPS crypto for rustls (FoundryVTT downloads, self-update, Cloudflare list). Audited C and assembly. The pure-Rust providers are not fit yet: rustls-rustcrypto is a pre-release, and graviola needs CPU crypto extensions that hosts such as the Raspberry Pi 4 lack. Chosen 2026-12-22 (ADR 0002).
 cc      Build-time only: compiles ring's C and assembly.
-libc    Pulled by ring through getrandom (the kernel's random numbers for TLS keys).
+libc    Pulled by ring through getrandom (the kernel's random numbers for TLS keys), and by signal-hook: Ctrl-C, SIGTERM and SIGHUP cancel the running command cleanly; std has no signal handling and rustix only offers it as unsafe runtime calls.
 libbz2-rs-sys  Not C despite the -sys name: a pure-Rust port of libbzip2 (no build script, no C sources), used by bzip2 to read .tar.bz2 backups from vttctl.sh. Checked 2026-12-23.

@@ -64,13 +64,13 @@ pub struct Prompter {
 }
 
 impl Prompter {
-    /// A Prompter on stdin and stdout; interactive when stdin is a
+    /// A Prompter on stdin and stderr; interactive when stdin is a
     /// terminal.
     pub fn stdio(yes: bool) -> Self {
         let tty = io::stdin().is_terminal();
         Prompter {
             input: Box::new(BufReader::new(io::stdin())),
-            out: Box::new(io::stdout()),
+            out: Box::new(io::stderr()),
             interactive: tty,
             yes,
             tty,

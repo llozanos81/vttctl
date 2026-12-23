@@ -1,6 +1,7 @@
 //! Embeds `assets/home`, `assets/templates` and `web` into the binary: it
 //! writes `$OUT_DIR/embedded.rs` with one `include_bytes!` per file, sorted
 //! by path, so `src/assets.rs` can list and read them without extra crates.
+//! It also records the compiler version for `vttctl version`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -36,4 +37,15 @@ fn main() {
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("embedded.rs");
     std::fs::write(out, code).expect("write embedded.rs");
+
+    // `vttctl version` shows the compiler, like Go's runtime.Version().
+    println!("cargo:rerun-if-env-changed=VTTCTL_VERSION");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    if let Ok(o) = std::process::Command::new(rustc).arg("--version").output() {
+        // "rustc 1.100.1 (abcdef 2026-…)" -> "rustc1.100.1"
+        let v = String::from_utf8_lossy(&o.stdout);
+        if let Some(n) = v.split_whitespace().nth(1) {
+            println!("cargo:rustc-env=VTTCTL_RUSTC=rustc{n}");
+        }
+    }
 }
