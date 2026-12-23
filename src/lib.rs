@@ -12,10 +12,13 @@
 //! code has no `unsafe` and no FFI.
 
 pub mod assets;
+pub mod backup;
 pub mod build;
 pub mod cloudflare;
 pub mod config;
 pub mod ctx;
+pub mod docker;
+pub mod encoding;
 pub mod execx;
 pub mod foundry;
 pub mod home;

@@ -84,6 +84,8 @@ enum Cond {
 enum Node {
     Text(String),
     Field(String),
+    /// A field inside `href="…"` or `src="…"` (URL context).
+    UrlField(String),
     If(Cond, Vec<Node>, Vec<Node>),
     Range(String, Vec<Node>, Vec<Node>),
     Call(String),
@@ -218,7 +220,12 @@ impl Parser {
                     }
                     out.push(Node::Call(name.trim().trim_matches('"').to_string()));
                 }
-                _ => out.push(Node::Field(field_name(&a)?)),
+                _ => {
+                    let in_url =
+                        matches!(out.last(), Some(Node::Text(t)) if t.ends_with("href=\"") || t.ends_with("src=\""));
+                    let f = field_name(&a)?;
+                    out.push(if in_url { Node::UrlField(f) } else { Node::Field(f) });
+                }
             }
         }
         Ok((out, Stop::Eof))
@@ -246,6 +253,29 @@ pub fn html_escape(s: &str) -> String {
             '+' => out.push_str("&#43;"),
             '\0' => out.push('\u{FFFD}'),
             _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Go's `html/template` URL filter and normalizer for an attribute
+/// value: schemes other than http, https and mailto become `#ZgotmplZ`;
+/// bytes outside RFC 3986 are percent-encoded.
+pub fn url_escape(s: &str) -> String {
+    if let Some(i) = s.find(':')
+        && !s[..i].contains('/')
+    {
+        let scheme = s[..i].to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https" | "mailto") {
+            return "#ZgotmplZ".into();
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    for &c in s.as_bytes() {
+        if c.is_ascii_alphanumeric() || b"!#$&*+,/:;=?@[]-._~%".contains(&c) {
+            out.push(c as char);
+        } else {
+            out.push_str(&format!("%{c:02x}"));
         }
     }
     out
@@ -290,6 +320,17 @@ impl Template {
                     match self.escape {
                         Escape::None => out.push_str(&s),
                         Escape::Html => out.push_str(&html_escape(&s)),
+                    }
+                }
+                Node::UrlField(f) => {
+                    let s = match Self::get(d, f)? {
+                        Value::Str(s) => s.clone(),
+                        Value::Int(n) => n.to_string(),
+                        Value::List(_) => bail!("cannot print list {f}"),
+                    };
+                    match self.escape {
+                        Escape::None => out.push_str(&s),
+                        Escape::Html => out.push_str(&html_escape(&url_escape(&s))),
                     }
                 }
                 Node::If(c, body, alt) => {
@@ -362,5 +403,11 @@ mod tests {
         let rows = vec![data([("F", "a&b".into())]), data([("F", "'+\"".into())])];
         assert_eq!(t.render(&data([("Rows", rows.into())])).unwrap(), "[<a&amp;b><&#39;&#43;&#34;>]");
         assert_eq!(t.render(&data([("Rows", Vec::<Data>::new().into())])).unwrap(), "[none]");
+        let t = Template::parse("<a href=\"{{.U}}\">{{.U}}</a>", "{{", "}}", Escape::Html).unwrap();
+        assert_eq!(
+            t.render(&data([("U", "a b&c.tar".into())])).unwrap(),
+            "<a href=\"a%20b&amp;c.tar\">a b&amp;c.tar</a>"
+        );
+        assert_eq!(t.render(&data([("U", "javascript:x".into())])).unwrap(), "<a href=\"#ZgotmplZ\">javascript:x</a>");
     }
 }

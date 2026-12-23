@@ -32,8 +32,8 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 | `internal/build` | `src/build.rs` | done | `src/tmpl.rs`: the Go template subset; goldens in `testdata/build` |
 | `internal/cloudflare` | `src/cloudflare.rs` | done | |
 | `internal/home` | `src/home.rs` | done | assets embedded by `build.rs` (`src/assets.rs`) |
-| `internal/docker` | `src/docker.rs` | todo | the `docker` CLI with argv |
-| `internal/backup` | `src/backup/` | todo | own tar reader/writer, pure-Rust gzip and bzip2 |
+| `internal/docker` | `src/docker.rs` | done | the docker CLI with argv; terminals talk to the Engine socket with `std::os::unix::net` |
+| `internal/backup` | `src/backup/` | done | own tar reader/writer (`src/backup/tar.rs`), `flate2` gzip, `bzip2` (pure-Rust libbz2-rs) for old .tar.bz2 |
 | `internal/auth` | `src/auth.rs` | todo | htpasswd checks, lockout |
 | `internal/traefik` | `src/traefik.rs` | todo | |
 | `internal/troubleshoot` | `src/troubleshoot.rs` | todo | its websocket client is already hand-written |

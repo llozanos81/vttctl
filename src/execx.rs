@@ -381,6 +381,102 @@ impl Call {
     }
 }
 
+/// A cloneable, shared writer (e.g. the process's stdout), so several
+/// commands can stream to it in turn.
+#[derive(Clone)]
+pub struct Out(Arc<Mutex<Box<dyn Write + Send>>>);
+
+impl Out {
+    /// Wraps `w`.
+    pub fn new(w: impl Write + Send + 'static) -> Self {
+        Out(Arc::new(Mutex::new(Box::new(w))))
+    }
+    /// The process's standard output.
+    pub fn stdout() -> Self {
+        Out::new(io::stdout())
+    }
+    /// The process's standard error.
+    pub fn stderr() -> Self {
+        Out::new(io::stderr())
+    }
+    /// Discards everything.
+    pub fn sink() -> Self {
+        Out::new(io::sink())
+    }
+}
+
+impl fmt::Debug for Out {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Out")
+    }
+}
+
+impl Write for Out {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).flush()
+    }
+}
+
+/// A cloneable, shared reader (e.g. the process's stdin).
+#[derive(Clone)]
+pub struct Input(Arc<Mutex<Box<dyn Read + Send>>>);
+
+impl Input {
+    /// Wraps `r`.
+    pub fn new(r: impl Read + Send + 'static) -> Self {
+        Input(Arc::new(Mutex::new(Box::new(r))))
+    }
+    /// The process's standard input.
+    pub fn stdin() -> Self {
+        Input::new(io::stdin())
+    }
+}
+
+impl fmt::Debug for Input {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Input")
+    }
+}
+
+impl Read for Input {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).read(b)
+    }
+}
+
+/// A cloneable in-memory buffer: pass clones as stdout and stderr to
+/// capture both, in order.
+#[derive(Clone, Default, Debug)]
+pub struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Capture {
+    /// An empty buffer.
+    pub fn new() -> Self {
+        Capture::default()
+    }
+    /// What was written so far.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// What was written so far, as text.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes()).into_owned()
+    }
+}
+
+impl Write for Capture {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct FakeState {
     calls: Vec<Call>,
