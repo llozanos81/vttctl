@@ -34,7 +34,7 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 | `internal/home` | `src/home.rs` | done | assets embedded by `build.rs` (`src/assets.rs`) |
 | `internal/docker` | `src/docker.rs` | done | the docker CLI with argv; terminals talk to the Engine socket with `std::os::unix::net` |
 | `internal/backup` | `src/backup/` | done | own tar reader/writer (`src/backup/tar.rs`), `flate2` gzip, `bzip2` (pure-Rust libbz2-rs) for old .tar.bz2 |
-| `internal/auth` | `src/auth.rs` | todo | htpasswd checks, lockout |
+| `internal/auth` | `src/auth.rs` | done | lockout checked before the password; served by `src/httpd.rs` (std::net, thread per connection) |
 | `internal/traefik` | `src/traefik.rs` | todo | |
 | `internal/troubleshoot` | `src/troubleshoot.rs` | todo | its websocket client is already hand-written |
 | `internal/selfupdate` | `src/selfupdate.rs` | todo | HTTPS; cosign stays an external program |

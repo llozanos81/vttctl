@@ -12,6 +12,7 @@
 //! code has no `unsafe` and no FFI.
 
 pub mod assets;
+pub mod auth;
 pub mod backup;
 pub mod build;
 pub mod cloudflare;
@@ -23,6 +24,7 @@ pub mod execx;
 pub mod foundry;
 pub mod home;
 pub mod http;
+pub mod httpd;
 pub mod lock;
 pub mod logx;
 pub mod netip;
