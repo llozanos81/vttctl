@@ -11,6 +11,7 @@
 //! well-known crate, listed in `scripts/c-allowlist.txt`); vttctl's own
 //! code has no `unsafe` and no FFI.
 
+pub mod agent;
 pub mod assets;
 pub mod auth;
 pub mod backup;

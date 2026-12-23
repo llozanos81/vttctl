@@ -38,7 +38,7 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 | `internal/traefik` | `src/traefik.rs` | done | YAML rendered line by line; goldens from the Go code in `testdata/traefik` |
 | `internal/troubleshoot` | `src/troubleshoot/` | done | rustls handshake, a small DER reader (`x509.rs`), hand-written WebSocket for DevTools (`cdp.rs`); test CA in `testdata/troubleshoot` |
 | `internal/selfupdate` | `src/selfupdate.rs` | done | HTTPS; cosign stays an external program |
-| `internal/agent` (+ `web/`) | `src/agent/`, `web/` | todo | `std::net` HTTP server, uploads, SSE, terminals |
+| `internal/agent` (+ `web/`) | `src/agent/`, `web/` | done | served by `src/httpd.rs`; MD5 state kept in memory (the partial file is hashed once after an agent restart); `web/` is a copy until the Go code is deleted |
 | `internal/cli`, `cmd/vttctl` | `src/cli/`, `src/main.rs` | todo | `clap`; `docs/commands.md` must not change |
 | `e2e/` (Go) | `tests/e2e/` | todo | same groups, detached runs and cleanup |
 | Makefile, CI, release, `go.mod` | Cargo only | todo | last: release builds the Rust binaries, Go removed |

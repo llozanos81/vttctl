@@ -23,7 +23,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 jiff = { version = "0.2", default-features = false, features = ["serde", "std", "tz-system", "tzdb-zoneinfo"] }
 md-5 = { version = "0.10", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
-rustix = { version = "1", default-features = false, features = ["std", "process", "termios"] }
+rustix = { version = "1", default-features = false, features = ["fs", "std", "process", "termios"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
