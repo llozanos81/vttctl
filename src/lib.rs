@@ -36,3 +36,4 @@ pub mod sysinfo;
 #[allow(dead_code)]
 pub(crate) mod testutil;
 pub mod tmpl;
+pub mod traefik;

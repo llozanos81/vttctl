@@ -1,0 +1,34 @@
+# Managed by vttctl: generated from .env by `vttctl start`. Do not edit.
+http:
+  routers:
+    vttctl:
+      rule: "Host(`vtt.example.com`)"
+      entryPoints: ["websecure"]
+      service: vttctl
+      middlewares: ["vttctl-cloudflare", "vttctl-hsts"]
+      tls:
+        certResolver: letsencrypt
+  middlewares:
+    vttctl-hsts:
+      headers:
+        stsSeconds: 31536000
+    # CLOUDFLARE_ONLY: only Cloudflare's proxies, this server and private
+    # networks may connect.
+    vttctl-cloudflare:
+      ipAllowList:
+        sourceRange:
+          - "127.0.0.0/8"
+          - "10.0.0.0/8"
+          - "172.16.0.0/12"
+          - "192.168.0.0/16"
+          - "100.64.0.0/10"
+          - "::1/128"
+          - "fc00::/7"
+          - "fe80::/10"
+          - "173.245.48.0/20"
+          - "2400:cb00::/32"
+  services:
+    vttctl:
+      loadBalancer:
+        servers:
+          - url: "http://web:80"

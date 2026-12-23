@@ -1,0 +1,3 @@
+# Managed by vttctl: generated from .env (TRAEFIK=off) by
+# `vttctl start`. Do not edit; your changes will be overwritten.
+services: {}
