@@ -255,5 +255,8 @@ pub fn check_restore(compat: &BTreeMap<i64, Compat>, newest: &str, oldest: &str,
     Ok(())
 }
 
+pub mod zip;
+pub use zip::{Release, extract, inspect_zip, validate_app, zip_name};
+
 #[cfg(test)]
 mod tests;

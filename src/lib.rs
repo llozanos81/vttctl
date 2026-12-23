@@ -11,15 +11,23 @@
 //! well-known crate, listed in `scripts/c-allowlist.txt`); vttctl's own
 //! code has no `unsafe` and no FFI.
 
+pub mod assets;
+pub mod build;
+pub mod cloudflare;
 pub mod config;
 pub mod ctx;
 pub mod execx;
 pub mod foundry;
+pub mod home;
 pub mod http;
 pub mod lock;
 pub mod logx;
 pub mod netip;
 pub mod prompt;
+pub mod service;
+pub mod status;
+pub mod sysinfo;
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) mod testutil;
+pub mod tmpl;

@@ -22,16 +22,16 @@ necessary (listed with its reason in `scripts/c-allowlist.txt`), no
 | `internal/logx` | `src/logx.rs` | done | `jiff` for local time (pure Rust) |
 | `internal/lock` | `src/lock.rs` | done | `std::fs::File::try_lock` (flock) |
 | `internal/foundry` (versions, table, listings) | `src/foundry/mod.rs` | done | |
-| `internal/foundry` (zip inspect, safe extract) | `src/foundry/zip.rs` | todo | pure-Rust zip and deflate |
+| `internal/foundry` (zip inspect, safe extract) | `src/foundry/zip.rs` | done | `zip` + `flate2` (miniz_oxide), pure Rust |
 | `internal/execx` | `src/execx.rs` | done | `std::process` + `rustix` signals; `Fake` for tests; `ctx::Ctx` replaces `context.Context` |
 | `internal/config` | `src/config/` | done | godotenv-compatible parser; `netip` for prefixes |
-| `internal/prompt` | `src/prompt.rs` | todo | `std::io::IsTerminal` |
-| `internal/sysinfo` | `src/sysinfo.rs` | todo | `/proc`, `/etc/os-release` |
-| `internal/status` | `src/status.rs` | todo | needs the HTTP client |
-| `internal/service` | `src/service.rs` | todo | systemd and OpenRC units |
-| `internal/build` | `src/build.rs` | todo | goldens decide the template engine |
-| `internal/cloudflare` | `src/cloudflare.rs` | todo | |
-| `internal/home` | `src/home.rs` | todo | assets embedded with `include_bytes!` |
+| `internal/prompt` | `src/prompt.rs` | done | `std::io::IsTerminal` |
+| `internal/sysinfo` | `src/sysinfo.rs` | done | `/proc`, `/etc/os-release` |
+| `internal/status` | `src/status.rs` | done | needs the HTTP client |
+| `internal/service` | `src/service.rs` | done | systemd and OpenRC units |
+| `internal/build` | `src/build.rs` | done | `src/tmpl.rs`: the Go template subset; goldens in `testdata/build` |
+| `internal/cloudflare` | `src/cloudflare.rs` | done | |
+| `internal/home` | `src/home.rs` | done | assets embedded by `build.rs` (`src/assets.rs`) |
 | `internal/docker` | `src/docker.rs` | todo | the `docker` CLI with argv |
 | `internal/backup` | `src/backup/` | todo | own tar reader/writer, pure-Rust gzip and bzip2 |
 | `internal/auth` | `src/auth.rs` | todo | htpasswd checks, lockout |
