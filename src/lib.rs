@@ -29,6 +29,7 @@ pub mod lock;
 pub mod logx;
 pub mod netip;
 pub mod prompt;
+pub mod selfupdate;
 pub mod service;
 pub mod status;
 pub mod sysinfo;
