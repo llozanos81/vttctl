@@ -156,7 +156,8 @@ make e2e            # Docker-in-Docker; never touches host resources (VTTCTL_E2E
 make e2e-distros | e2e-core | e2e-features   # one group; E2E_RUN=<-run pattern> for any other
 make e2e-bg && make e2e-wait E2E_WAIT=30m     # detached: survives the end of the session that started it
 make lint           # gofmt, go vet, golangci-lint (v2.16.0 in CI)
-make rust-lint rust-test   # Rust port: pure Rust (no C, no unsafe), rustfmt, clippy, tests
+make rust-lint rust-test   # Rust port: C only if allow-listed, no unsafe, rustfmt, clippy, tests
+make rust-build             # static musl binaries for amd64 and arm64 (rust-lld links arm64)
 make docs           # regenerate docs/commands.md after changing any command or flag
 make dist           # dist/vttctl_linux_{amd64,arm64} + checksums.txt
 go test ./internal/build -update   # refresh golden Dockerfiles after a template change
@@ -251,10 +252,16 @@ Go 1.27 is installed at `/usr/local/go`. golangci-lint may not be on
 vttctl is being ported to native Rust ([ADR 0002](docs/adr/0002-rust-rewrite.md),
 [plan](docs/rust-migration-plan.md)). Rules for `rust/`:
 
-- Pure Rust only: no C libraries, `-sys` crates, `libc`, `cc`, `openssl`,
-  `ring` or `aws-lc`; no `unsafe` and no FFI. `make rust-lint` runs
-  `rust/scripts/check-pure-rust.sh`; inspect a new dependency with
-  `cargo tree -i <crate>` before adding it.
+- Pure Rust by default; C only when strictly necessary. A crate that
+  binds or builds C (`-sys`, `libc`, `cc`, `openssl`, `ring`, `aws-lc`,
+  ...) must be listed in `rust/scripts/c-allowlist.txt` with the reason no
+  pure-Rust crate will do; `make rust-lint` fails otherwise. Inspect a new
+  dependency with `cargo tree -i <crate>` before adding it. No `unsafe`
+  and no FFI in vttctl's own code.
+- Release binaries are static (`*-unknown-linux-musl`, see
+  `rust/.cargo/config.toml`) so they run on every supported host, like the
+  Go ones. Toolchain and targets are pinned in `rust/rust-toolchain.toml`;
+  rustup installs them on first use.
 - Port a Go package with its tests and keep its behaviour, messages and
   the compatibility contract. Update the status table in the plan.
 - Until the switch, fixes and features go into the Go code first; port

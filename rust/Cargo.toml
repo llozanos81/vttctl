@@ -14,8 +14,8 @@ path = "src/lib.rs"
 name = "vttctl"
 path = "src/main.rs"
 
-# Pure Rust only: no C libraries, no -sys crates, no build scripts that
-# compile C (scripts/check-pure-rust.sh enforces it).
+# Pure Rust by default; C only when strictly necessary, listed with its
+# reason in scripts/c-allowlist.txt (scripts/check-pure-rust.sh enforces it).
 [dependencies]
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }

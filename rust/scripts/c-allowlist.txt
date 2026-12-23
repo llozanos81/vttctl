@@ -1,0 +1,5 @@
+# Crates that use C, allowed because no reasonable pure-Rust alternative
+# exists (ADR 0002). One per line: <crate> <reason>. Prefer a pure-Rust
+# crate; check with `cargo tree -i <crate>` who pulls one in.
+#
+# (none yet)

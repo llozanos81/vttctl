@@ -78,10 +78,11 @@ e2e-wait:
 rust-test:
 	cd rust && cargo test --locked
 
-## rust-lint: the Rust port is pure Rust (no C, no unsafe), rustfmt and clippy clean
+## rust-lint: C only where allow-listed, no unsafe, rustfmt and clippy clean
 rust-lint:
 	cd rust && sh scripts/check-pure-rust.sh && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 
-## rust-build: rust/target/release/vttctl
+## rust-build: static binaries rust/target/{x86_64,aarch64}-unknown-linux-musl/release/vttctl
+RUST_TARGETS ?= x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 rust-build:
-	cd rust && cargo build --locked --release
+	cd rust && for t in $(RUST_TARGETS); do cargo build --locked --release --target $$t || exit 1; done

@@ -49,8 +49,8 @@ jobs:
           args: --build-tags=e2e,integration
 
   rust:
-    # The native Rust port (docs/rust-migration-plan.md): pure Rust only,
-    # rustfmt, clippy and tests. rustup on the runner installs the
+    # The native Rust port (docs/rust-migration-plan.md): C only where
+    # allow-listed, no unsafe, rustfmt, clippy and tests. rustup on the runner installs the
     # toolchain pinned in rust/rust-toolchain.toml.
     runs-on: ubuntu-latest
     defaults:
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: No C dependencies, no unsafe
+      - name: C only where allow-listed, no unsafe
         run: sh scripts/check-pure-rust.sh
       - name: rustfmt
         run: cargo fmt --check
@@ -68,6 +68,16 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked
+      - name: Static binaries for linux/amd64 and linux/arm64 (musl)
+        run: |
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            cargo build --locked --release --target "$t"
+            if readelf -d "target/$t/release/vttctl" | grep -q NEEDED; then
+              echo "target/$t/release/vttctl is not static" >&2
+              exit 1
+            fi
+          done
+          ./target/x86_64-unknown-linux-musl/release/vttctl version
 
   e2e:
     # End-to-end in Docker-in-Docker, split into groups that run in

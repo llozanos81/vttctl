@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Start of the port to native Rust (`rust/`, ADR 0002): pure Rust with no C
-  dependencies and no `unsafe`, checked in CI. Ported so far: log lines and
+- Start of the port to native Rust (`rust/`, ADR 0002): pure Rust, with C
+  only when strictly necessary (each case listed with its reason) and no
+  `unsafe` in vttctl, checked in CI. Ported so far: log lines and
   the log file, the installation lock, and FoundryVTT versions and the
   compatibility table. The released binary is still the Go one.
 

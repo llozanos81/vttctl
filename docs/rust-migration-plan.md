@@ -1,8 +1,9 @@
 # Rust migration plan
 
 The decision and its rules are in
-[ADR 0002](adr/0002-rust-rewrite.md): native Rust, no C, no `unsafe`, same
-behaviour. The Go binary ships until the last phase.
+[ADR 0002](adr/0002-rust-rewrite.md): native Rust, C only when strictly
+necessary (listed with its reason in `rust/scripts/c-allowlist.txt`), no
+`unsafe` in vttctl, same behaviour. The Go binary ships until the last phase.
 
 ## How each package is ported
 
@@ -46,10 +47,10 @@ behaviour. The Go binary ships until the last phase.
    job; `logx`, `lock`, foundry versions.
 2. **Leaf packages:** `execx`, `config`, `prompt`, `sysinfo`, `service`,
    `build`, `cloudflare`, `home`, foundry zips.
-3. **Spike: HTTP and TLS without C.** A small HTTP/1.1 client and server on
-   `std::net`, plus `rustls` with a pure-Rust provider, downloading a
-   GitHub release asset. If no pure-Rust provider is good enough, the
-   maintainer decides before phase 4.
+3. **Spike: HTTP and TLS.** A small HTTP/1.1 client and server on
+   `std::net`, plus `rustls`, downloading a GitHub release asset. Try a
+   pure-Rust crypto provider first; if it is not fit for production,
+   allow `aws-lc-rs` (or `ring`) in `c-allowlist.txt` with that reason.
 4. **Docker and data:** `docker`, `backup`, `status`, `traefik`,
    `troubleshoot`, `selfupdate`.
 5. **Servers:** `auth` (`serve-auth`) and `agent` (`serve`, `/admin`).
