@@ -4,3 +4,6 @@
 #
 
 linux-raw-sys  Not C: Rust definitions of Linux kernel constants and structs (no build.rs, no C files), used by rustix to make system calls std lacks (signals to child processes, terminal modes) without libc.
+ring    HTTPS crypto for rustls (FoundryVTT downloads, self-update, Cloudflare list). Audited C and assembly. The pure-Rust providers are not fit yet: rustls-rustcrypto is a pre-release, and graviola needs CPU crypto extensions that hosts such as the Raspberry Pi 4 lack. Chosen 2026-12-22 (ADR 0002).
+cc      Build-time only: compiles ring's C and assembly.
+libc    Pulled by ring through getrandom (the kernel's random numbers for TLS keys).

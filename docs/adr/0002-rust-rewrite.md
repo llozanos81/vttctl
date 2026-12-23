@@ -58,10 +58,24 @@ files under `~/.vttctl`, Docker names, `.env` keys, backup names,
   are small and use `std::net` with a thread per connection, like the
   goroutines they replace. `tokio` would also bring `libc` through `mio`,
   which is not necessary for them.
-- HTTPS (downloads, self-update, the Cloudflare list) uses `rustls`. A
-  spike compares a pure-Rust crypto provider with the audited C-backed
-  ones (`aws-lc-rs`, `ring`); TLS is the most likely case where C is
-  strictly necessary.
+- HTTPS (downloads, self-update, the Cloudflare list) uses `ureq` with
+  `rustls` and the **`ring`** crypto provider: C and assembly, audited and
+  widely used. Decided 2026-12-22 as strictly necessary: the pure-Rust
+  provider (`rustls-rustcrypto`) is a pre-release, and `graviola` (Rust and
+  assembly) needs CPU crypto extensions that supported hosts such as the
+  Raspberry Pi 4 lack. `ring` brings `cc` (build only) and `libc` (through
+  `getrandom`); all three are in `scripts/c-allowlist.txt`. Building needs
+  `musl-tools` and `gcc-aarch64-linux-gnu`. Revisit when a pure-Rust
+  provider is production-ready. rustls deprecates the `ring` provider
+  because it has no post-quantum key exchange; the only provider with one
+  (`aws-lc-rs`) is a much larger C library, and vttctl's traffic (public
+  downloads, short-lived URLs) does not need it, so the deprecation is
+  allowed in `src/http.rs`.
+- Release binaries stay as small and self-contained as the Go ones:
+  static musl, `opt-level = "s"`, LTO, no debug info and no symbol table.
+  `scripts/check-static.sh` (run by `make rust-build`, `make dist` and CI)
+  fails on any `NEEDED` library, ELF interpreter, debug section or
+  `.symtab`.
 - Contributors need Rust 1.100.1 (pinned in `rust-toolchain.toml`)
   while both implementations exist, and Go until the switch.
 - Since the contract is unchanged, the switch is a minor release; installs

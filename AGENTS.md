@@ -256,8 +256,10 @@ if `cargo` is not on `PATH`). Only an allow-listed C crate needs more:
 - No `unsafe` and no FFI in vttctl's own code (`unsafe_code = "forbid"`).
   Use `std` for system calls; where it has none, `rustix`.
 - Release binaries are static (`*-unknown-linux-musl`, see
-  `.cargo/config.toml`) so they run on every supported host. Never make
-  them depend on the host's glibc.
+  `.cargo/config.toml`) so they run on every supported host, and small:
+  no shared libraries, no ELF interpreter, no debug info, no symbol table
+  (`[profile.release]` in `Cargo.toml`). `scripts/check-static.sh` checks
+  this in `make rust-build`, `make dist` and CI; never weaken it.
 - Never build shell strings. Run processes through `execx::Runner` with an
   argv list (`std::process::Command`, never `sh -c`). Containers run
   busybox with argv, never `sh -c "…"`.

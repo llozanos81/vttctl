@@ -15,6 +15,11 @@ pub mod config;
 pub mod ctx;
 pub mod execx;
 pub mod foundry;
+pub mod http;
 pub mod lock;
 pub mod logx;
 pub mod netip;
+pub mod prompt;
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) mod testutil;

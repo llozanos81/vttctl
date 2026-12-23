@@ -45,6 +45,7 @@ dist:
 	for arch in $(ARCHES); do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS_BUILD) -o dist/vttctl_linux_$$arch ./cmd/vttctl || exit 1; \
 	done
+	sh scripts/check-static.sh dist/vttctl_linux_*
 	cd dist && sha256sum vttctl_linux_* > checksums.txt
 
 clean:
@@ -98,3 +99,4 @@ rust-lint:
 RUST_TARGETS ?= x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 rust-build:
 	for t in $(RUST_TARGETS); do cargo build --locked --release --target $$t || exit 1; done
+	sh scripts/check-static.sh $(foreach t,$(RUST_TARGETS),target/$(t)/release/vttctl)
