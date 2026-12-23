@@ -18,13 +18,18 @@ pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A response: status, headers and a streaming body.
 pub type Response = ureq::http::Response<ureq::Body>;
 
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+/// The rustls crypto provider (ring) used for every TLS connection.
+pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     // rustls 0.23.48 deprecated the ring provider because ring has no
     // post-quantum key exchange; the only provider with one is aws-lc-rs, a
     // large C library (ADR 0002). vttctl's traffic is public downloads and
     // short-lived URLs, so classic X25519/P-256 is acceptable.
     #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    let provider = provider();
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(ureq::tls::RootCerts::WebPki)
@@ -57,6 +62,27 @@ pub fn get_with(ctx: &Ctx, url: &str, headers: &[(&str, &str)]) -> anyhow::Resul
         req = req.header(*k, *v);
     }
     req.call().with_context(|| format!("GET {}", redact(url)))
+}
+
+/// GET `url` without following redirects: a 3xx answer is returned as is.
+pub fn get_once(ctx: &Ctx, url: &str, headers: &[(&str, &str)]) -> anyhow::Result<Response> {
+    let mut req =
+        AGENT.get(url).config().timeout_global(deadline(ctx)?).max_redirects(0).max_redirects_will_error(false).build();
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    req.call().with_context(|| format!("GET {}", redact(url)))
+}
+
+/// PUT an empty body to `url`.
+pub fn put_empty(ctx: &Ctx, url: &str) -> anyhow::Result<Response> {
+    AGENT
+        .put(url)
+        .config()
+        .timeout_global(deadline(ctx)?)
+        .build()
+        .send_empty()
+        .with_context(|| format!("PUT {}", redact(url)))
 }
 
 /// The body of `resp`, at most `limit` bytes (the rest is ignored).

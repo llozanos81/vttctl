@@ -37,3 +37,4 @@ pub mod sysinfo;
 pub(crate) mod testutil;
 pub mod tmpl;
 pub mod traefik;
+pub mod troubleshoot;

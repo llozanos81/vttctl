@@ -1147,7 +1147,7 @@ mod tests {
     fn images_are_pinned() {
         let digest = Regex::new(r"^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$").unwrap();
         assert_eq!(TRAEFIK_PROFILE, crate::traefik::PROFILE);
-        for img in [BUSYBOX_IMAGE, AGENT_IMAGE, crate::traefik::IMAGE] {
+        for img in [BUSYBOX_IMAGE, AGENT_IMAGE, crate::traefik::IMAGE, crate::troubleshoot::SCREENSHOT_IMAGE] {
             assert!(digest.is_match(img), "{img} is not pinned by digest");
         }
         for name in ["docker/docker-compose.yml", "docker/docker-compose-dev.yml"] {
