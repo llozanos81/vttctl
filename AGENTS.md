@@ -6,7 +6,7 @@ reads this file through `CLAUDE.md`.
 
 ## What this project is
 
-`vttctl` is a single Go binary that installs and runs
+`vttctl` is a single static Rust binary that installs and runs
 [FoundryVTT](https://foundryvtt.com) on a Linux host with Docker. It:
 
 - downloads a FoundryVTT release;
@@ -27,49 +27,60 @@ Supported hosts:
 
 On `x86_64` and `aarch64` (`linux/amd64`, `linux/arm64`).
 
-Until 1.0 the tool was a Bash script with a Python helper. Both are gone. The
-history is in [docs/adr/0001-go-rewrite.md](docs/adr/0001-go-rewrite.md) and
-[docs/go-migration-plan.md](docs/go-migration-plan.md). The `vttctl.sh`
-shim and the Python leftovers are removed too; `vttctl migrate` still reads
-old checkouts.
+vttctl is written in **Rust only**. Write all new code, tests and tools in
+Rust; never add Go, Python or other languages (shell is fine for
+`install.sh` and small scripts under `scripts/`).
+
+History: until 1.0 the tool was a Bash script with a Python helper
+([ADR 0001](docs/adr/0001-go-rewrite.md)); 1.0 and 1.1 were written in Go,
+then ported to Rust ([ADR 0002](docs/adr/0002-rust-rewrite.md),
+[plan](docs/rust-migration-plan.md)) with the same behaviour and
+compatibility contract. `vttctl migrate` still reads old `vttctl.sh`
+checkouts.
 
 ## Repository map
 
+One Rust module per area:
+
 ```text
-cmd/vttctl/main.go        entry point: signals, exit codes, version via -ldflags
-internal/cli/             Cobra commands, one file per group (setup, release, run, data, info)
-internal/config/          .env load/validate/save, Paths under ~/.vttctl
-internal/home/            create dirs, sync embedded assets, migrate from a vttctl.sh checkout
-internal/execx/           Runner interface over os/exec, plus Fake for tests
-internal/docker/          docker / docker compose wrappers; contract names live here
-internal/foundry/         version parsing, zip inspection, safe extraction, foundryvtt.json
-internal/build/           Dockerfile and .dockerignore rendering
-internal/backup/          create/restore/list backups, metadata.json, index.html, htpasswd
-internal/status/          GET /api/status into the canonical Status struct
-internal/sysinfo/         os-release, support matrix, memory, routes, public IP
-internal/prompt/          confirm/choose/ask; honours --yes and non-TTY stdin
-internal/auth/            login checker for nginx auth_request: htpasswd + failed-login lockout
-internal/traefik/         detect a host Traefik, render the Compose override and managed routes
-internal/agent/           /admin: action catalog, job API, log viewer, resumable uploads, web terminals, embedded web/admin.html and vendored xterm.js
-internal/cloudflare/      Cloudflare address list: built-in default, fetch, load/save, always-allowed local ranges
-internal/selfupdate/      release lookup, download with checksum, cosign verification
-internal/service/         systemd and OpenRC unit rendering
-internal/troubleshoot/    layered reachability checks of the public address
-internal/logx/            "[ts] [LEVEL] * msg" log lines
-internal/lock/            flock on ~/.vttctl/vttctl.lock: one changing command at a time
+src/main.rs               entry point: signals, exit codes, version from the build
+src/cli/                  commands, one file per group; cmd.rs is a small cobra-compatible parser
+src/config/               .env load/validate/save (godotenv rules), Paths under ~/.vttctl
+src/ctx.rs                deadlines and cancellation (Ctx), passed to all I/O
+src/netip.rs              IP addresses and CIDR prefixes
+src/home.rs               create dirs, sync embedded assets, migrate from a vttctl.sh checkout
+src/execx.rs              Runner trait over std::process (argv only), plus Fake for tests
+src/docker.rs             docker / docker compose wrappers; contract names live here
+src/foundry/              version parsing, zip inspection, safe extraction, foundryvtt.json
+src/build.rs              Dockerfile and .dockerignore rendering
+src/backup/               create/restore/list backups, metadata.json, index.html, htpasswd
+src/status.rs             GET /api/status into the canonical Status struct
+src/sysinfo.rs            os-release, support matrix, memory, routes, public IP
+src/prompt.rs             confirm/choose/ask; honours --yes and non-TTY stdin
+src/auth.rs               login checker for nginx auth_request: htpasswd + failed-login lockout
+src/traefik.rs            detect a host Traefik, render the Compose override and managed routes
+src/agent/                /admin: action catalog, job API, log viewer, resumable uploads, web terminals
+src/cloudflare.rs         Cloudflare address list: built-in default, fetch, load/save, always-allowed local ranges
+src/selfupdate.rs         release lookup, download with checksum, cosign verification
+src/service.rs            systemd and OpenRC unit rendering
+src/troubleshoot/         layered reachability checks of the public address
+src/logx.rs               "[ts] [LEVEL] * msg" log lines and the rotating log file
+src/lock.rs               flock on ~/.vttctl/vttctl.lock: one changing command at a time
+web/                      /admin page (admin.html) and vendored xterm.js and fonts, embedded
 assets/home/              files synced into ~/.vttctl (Compose, nginx, entrypoint, foundryvtt.json)
-assets/templates/         Dockerfile.tmpl ([[ ]] delimiters), backup_index.html.tmpl
+assets/templates/         Dockerfile and backup index templates
+tests/                    integration tests (Docker); tests/e2e/ the e2e suite (Docker-in-Docker, own runner)
+scripts/                  check-pure-rust.sh and c-allowlist.txt (C only when strictly necessary)
 docs/commands.md          generated by `make docs`; CI fails if it is stale
 .claude/skills/           Claude Code skills: operating vttctl and FoundryVTT
 install.sh                curl | sh installer (checks checksums.txt)
-e2e/                      end-to-end suite (build tag e2e) in Docker-in-Docker
 ```
 
 Runtime layout (never in git), under `~/.vttctl` or `--home`/`VTTCTL_HOME`:
 
 - `.env`
 - `vttctl.lock` (flock held by commands that change the install; see
-  `internal/lock`)
+  `src/lock.rs`)
 - `downloads/`
 - `FoundryVTT/<version>/`
 - `FoundryVTT/Dockerfile`
@@ -133,7 +144,7 @@ version and a migration.
 - **`status --json`:** one compact object with these fields, in this order:
   `running`, `http`, `active`, `version`, `world`, `system`,
   `systemVersion`, `timestamp` (RFC 3339 UTC).
-- **Supported hosts:** see `internal/sysinfo` (Ubuntu, Debian, CentOS 7,
+- **Supported hosts:** see `src/sysinfo.rs` (Ubuntu, Debian, CentOS 7,
   Rocky/Alma/RHEL 8–10, Oracle 8–9, Amazon Linux 2023, Fedora, openSUSE,
   Arch, Alpine). Host management must work with systemd and OpenRC.
 - **CLI:** the command names in `docs/commands.md`. Exit code 0 on success,
@@ -147,17 +158,17 @@ version and a migration.
 ## Commands
 
 ```bash
-make build          # ./vttctl
-make test           # go test -race ./...
+make build          # ./vttctl for this machine
+make test           # cargo test --locked (unit tests)
 make integration    # needs Docker; uses throwaway vttctl-it-* volumes only
+make lint           # scripts/check-pure-rust.sh, cargo fmt --check, cargo clippy -D warnings
 make e2e            # Docker-in-Docker; never touches host resources (VTTCTL_E2E_ZIPS for real zips)
                     # VTTCTL_E2E_PLAYWRIGHT=/var/tmp/vttctl-playwright also drives /admin in Chromium
-make e2e-distros | e2e-core | e2e-features   # one group; E2E_RUN=<-run pattern> for any other
+make e2e-distros | e2e-core | e2e-features   # one group; E2E_RUN=<test filter> for any other
 make e2e-bg && make e2e-wait E2E_WAIT=30m     # detached: survives the end of the session that started it
-make lint           # gofmt, go vet, golangci-lint (v2.16.0 in CI)
 make docs           # regenerate docs/commands.md after changing any command or flag
-make dist           # dist/vttctl_linux_{amd64,arm64} + checksums.txt
-go test ./internal/build -update   # refresh golden Dockerfiles after a template change
+make dist           # dist/vttctl_linux_{amd64,arm64} (static, musl) + checksums.txt
+make rust-build     # the static musl binaries alone (rust-lld links arm64)
 ```
 
 Agents: start long e2e runs with `make e2e-bg` (a background shell of
@@ -165,8 +176,11 @@ the agent dies with its session and leaves the run half done), check them
 with `make e2e-status` or a bounded `make e2e-wait`, and never wait in a
 loop without a deadline. Rerun only the group that failed.
 
-Go 1.27 is installed at `/usr/local/go`. golangci-lint may not be on
-`PATH`. If it is missing, install it into a temporary `GOBIN`.
+The Rust toolchain (1.100.1) and the musl targets are pinned in
+`rust-toolchain.toml`; rustup installs them on first use (`. ~/.cargo/env`
+if `cargo` is not on `PATH`). Only an allow-listed C crate needs more:
+`musl-tools`, `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`, `cmake`, `pkg-config`, and
+`qemu-user` to run the arm64 binary (`.cargo/config.toml`).
 
 ## Safety rules
 
@@ -194,55 +208,79 @@ Go 1.27 is installed at `/usr/local/go`. golangci-lint may not be on
   log them. `download` logs only the host name; `/admin` passes them to
   jobs with `--url-file`, never in argv.
 - `/admin` and `/backups` logins go through the `auth` service
-  (`internal/auth`, nginx `auth_request`): 5 failures lock the client
+  (`src/auth.rs`, nginx `auth_request`): 5 failures lock the client
   address out, 1 minute doubling to 1 hour, refusing even correct
   passwords. Keep that ordering (lockout checked before the password) and
   never log passwords. Generated passwords go to stdout, a terminal, or a
   0600 file, never to the log or job logs.
 - Pin dependencies: Actions by commit SHA, images by digest (Compose files
-  and `internal/docker` must match; a test checks it, also for
-  `traefik.Image` and `troubleshoot.ScreenshotImage`, which Dependabot cannot see), pm2 by version.
+  and `docker.rs` must match; a test checks it, also for `traefik::IMAGE`
+  and `troubleshoot::SCREENSHOT_IMAGE`, which Dependabot cannot see), pm2
+  by version, the Rust toolchain in `rust-toolchain.toml` and crates in
+  `Cargo.lock` (always build with `--locked`).
 - Host commands (`service`, `system reboot`) run only through
-  `docker.HostRun`: a privileged busybox with `nsenter -t 1` and an argv,
-  never a shell string. Tests use `execx.Fake`, or Docker-in-Docker, where
+  `docker::host_run`: a privileged busybox with `nsenter -t 1` and an argv,
+  never a shell string. Tests use `execx::Fake`, or Docker-in-Docker, where
   PID 1 is the daemon's init. Never run `service install` or `system
   reboot` against the real host in a test.
 - Web terminals run only the catalog's `Terminal` actions (fixed argv), at
   most 2 at a time, with idle and total time limits. Never add a free shell
-  on the host. Vendored front-end files (`internal/agent/web/vendor`) are
+  on the host. Vendored front-end files (`web/vendor`) are
   checked against their npm integrity hashes; record new ones in its
   README.
-- The troubleshoot screenshot image (`troubleshoot.ScreenshotImage`) is
+- The troubleshoot screenshot image (`troubleshoot::SCREENSHOT_IMAGE`) is
   pinned by digest like the others.
 - `/admin` is root-equivalent (the agent controls Docker). Every action
-  is in the fixed catalog in `internal/agent/actions.go` with validated
+  is in the fixed catalog in `src/agent/actions.rs` with validated
   parameters. Never add free-form arguments or shell strings, and keep the
   CSRF header check and typed confirmations for dangerous actions.
 
 ## Code rules
 
-- Never build shell strings. Run processes through `execx.Runner` with an
-  argv list. Containers run busybox with argv, never `sh -c "…"`.
+- Rust only, pure Rust by default; C only when strictly necessary. A crate
+  that binds or builds C (`-sys`, `libc`, `cc`, `openssl`, `ring`,
+  `aws-lc`, ...) must be listed in `scripts/c-allowlist.txt` with the
+  reason no pure-Rust crate will do; `make lint` fails otherwise. Check a
+  new dependency with `cargo tree -i <crate>` before adding it, and prefer
+  few, well-known crates.
+- No `unsafe` and no FFI in vttctl's own code (`unsafe_code = "forbid"`).
+  Use `std` for system calls; where it has none, `rustix`.
+- Release binaries are static (`*-unknown-linux-musl`, see
+  `.cargo/config.toml`) so they run on every supported host, and small:
+  no shared libraries, no ELF interpreter, no debug info, no symbol table
+  (`[profile.release]` in `Cargo.toml`). `scripts/check-static.sh` checks
+  this in `make rust-build`, `make dist` and CI; never weaken it.
+- Never build shell strings. Run processes through `execx::Runner` with an
+  argv list (`std::process::Command`, never `sh -c`). Containers run
+  busybox with argv, never `sh -c "…"`.
 - Every command must work without a TTY. Use `--yes` or an explicit
-  argument. Prompts return `prompt.ErrNotInteractive` instead of blocking.
-- Write files atomically (`config.WriteFileAtomic`, or a `.partial` file
+  argument. Prompts return `prompt::Error::NotInteractive` instead of
+  blocking.
+- Write files atomically (`config::write_file_atomic`, or a `.partial` file
   then rename). Never leave a half-written backup or download that looks
   valid.
 - Zip and tar input is untrusted. Keep the path-traversal and symlink checks
-  in `foundry.Extract`.
+  in `foundry::extract` and the backup restore.
 - Commands that change the installation take `~/.vttctl/vttctl.lock`
   automatically. A new command that only reads must be added to
-  `readOnly` in `internal/cli/app.go`; never write timed URLs or other
+  `READ_ONLY` in `src/cli/app.rs`; never write timed URLs or other
   arguments into the lock file.
-- `internal/cli` parses flags and prints. Put logic in the other packages,
-  with tests that use `execx.Fake` to assert the exact docker argv.
-- Wrap errors with context (`fmt.Errorf("extract %s: %w", v, err)`). No
-  `os.Exit` outside `main`. Pass `context.Context` to all I/O.
-- `gofmt`, `go vet` and golangci-lint must be clean. Exported identifiers
-  need doc comments.
-- Embedded assets are user-visible behaviour. When you change
-  `assets/templates/Dockerfile.tmpl`, update the goldens and check the
-  result with `docker build --check`.
+- `src/cli` parses flags and prints. Put logic in the other modules, with
+  tests that use `execx::Fake` to assert the exact docker argv.
+- Pass a `&Ctx` (`src/ctx.rs`) to everything that does I/O or runs a
+  process; it carries the deadline and Ctrl-C. Print errors with `{:#}`
+  so the whole chain of context shows (`outer: inner: cause`).
+- Errors carry context (`.with_context(|| format!("extract {v}"))`) and
+  reach the user as one readable line. No panics on input, files, network
+  or Docker output: no `unwrap`/`expect` outside tests and provable
+  invariants. `std::process::exit` only in `main`. Network calls and child
+  processes that can hang have a timeout.
+- `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and
+  `scripts/check-pure-rust.sh` must be clean. Public items need doc
+  comments (`missing_docs`).
+- Embedded assets are user-visible behaviour. When you change the
+  Dockerfile template, update the goldens (`UPDATE_GOLDEN=1 cargo test
+  build`) and check the result with `docker build --check`.
 
 ## Conventions
 
@@ -253,7 +291,7 @@ Go 1.27 is installed at `/usr/local/go`. golangci-lint may not be on
 - Update `CHANGELOG.md` (Keep a Changelog, newest first) for every
   user-visible change.
 - Document new `.env` keys in `README.md`, `dotenv.example` and
-  `internal/config`.
+  `src/config/`.
 - Releases: follow Gitflow (see "Branches and releases"). The `vX.Y.Z` tag
   on `main` starts `.github/workflows/release.yml`, which builds, smoke
   tests both architectures and publishes the release.

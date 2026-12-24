@@ -5,7 +5,7 @@ description: Operate, troubleshoot and safely change a FoundryVTT server managed
 
 # Operating vttctl
 
-vttctl is one static Go binary. It manages FoundryVTT in Docker:
+vttctl is one static Rust binary. It manages FoundryVTT in Docker:
 
 - builds the image `foundryvtt:<version>`;
 - runs the Compose project `foundryvtt_prod`:
@@ -88,7 +88,7 @@ log or store them. If a download fails with 403, ask for a fresh one.
 action is a job container `vttctl-job-<id>` that runs `~/.vttctl/bin/vttctl
 -y …`, so the page behaves exactly like the CLI.
 
-- **Fixed catalog.** The actions are in `internal/agent/actions.go`, with
+- **Fixed catalog.** The actions are in `src/agent/actions.rs`, with
   validated parameters.
 - **Confirmation dialog.** Before running, it shows the exact command
   (`POST /admin/api/preview`). Destructive actions need the target typed
