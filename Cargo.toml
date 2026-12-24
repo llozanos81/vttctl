@@ -1,0 +1,62 @@
+[package]
+name = "vttctl"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Install and run FoundryVTT on a Linux host with Docker (native Rust port)"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vttctl"
+path = "src/main.rs"
+
+# Pure Rust by default; C only when strictly necessary, listed with its
+# reason in scripts/c-allowlist.txt (scripts/check-pure-rust.sh enforces it).
+# The end-to-end suite has its own runner (go test -v style output) and runs
+# only with VTTCTL_E2E=1 (make e2e).
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+harness = false
+
+[dependencies]
+anyhow = "1"
+bzip2 = "0.6"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+jiff = { version = "0.2", default-features = false, features = ["serde", "std", "tz-system", "tzdb-zoneinfo"] }
+md-5 = { version = "0.10", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+rustix = { version = "1", default-features = false, features = ["fs", "std", "process", "termios"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
+signal-hook = { version = "0.4.6", default-features = false }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+webpki-roots = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Release binaries are small and self-contained: static (musl, see
+# .cargo/config.toml), no debug info, no symbol table; scripts/check-static.sh
+# fails the build otherwise.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = "symbols"
+panic = "abort"

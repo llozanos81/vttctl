@@ -175,7 +175,7 @@ The template is `assets/templates/Dockerfile.tmpl`, rendered with `[[ ]]`
 delimiters because the file contains literal Handlebars `{{ }}`. After a
 change:
 
-1. Run `go test ./internal/build -update`.
+1. Run `UPDATE_GOLDEN=1 cargo test build`.
 2. Review the golden diff.
-3. Run `docker build --check -f internal/build/testdata/Dockerfile.<major> .`
+3. Run `docker build --check -f testdata/build/Dockerfile.<major> .`
 4. Build one fake release per affected major under `--home /tmp/...`.

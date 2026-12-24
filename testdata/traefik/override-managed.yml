@@ -1,0 +1,45 @@
+# Managed by vttctl: generated from .env (TRAEFIK=managed) by
+# `vttctl start`. Do not edit; your changes will be overwritten.
+services:
+  traefik:
+    # Terminates HTTPS for FoundryVTT with a Let's Encrypt certificate and
+    # redirects HTTP to HTTPS. Its routes come from a file that vttctl
+    # writes, so it has no Docker socket. Ports 80 and 443 are published
+    # to unprivileged container ports.
+    profiles: ["traefik"]
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
+    restart: always
+    user: "${VTTCTL_UID}:${VTTCTL_GID}"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - "--global.checknewversion=false"
+      - "--global.sendanonymoususage=false"
+      - "--log.level=INFO"
+      - "--entrypoints.web.address=:8000"
+      - "--entrypoints.web.http.redirections.entrypoint.to=:443"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.web.http.redirections.entrypoint.permanent=true"
+      - "--entrypoints.websecure.address=:8443"
+      # /admin upload chunks and big /backups downloads take a while on
+      # slow links; Traefik's 60 s default read timeout would cut them.
+      - "--entrypoints.websecure.transport.respondingtimeouts.readtimeout=15m"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/acme/acme.json"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+      - "--certificatesresolvers.letsencrypt.acme.caserver=https://acme-v02.api.letsencrypt.org/directory"
+      - "--certificatesresolvers.letsencrypt.acme.email=gm@example.com"
+      - "--providers.file.directory=/dynamic"
+      - "--providers.file.watch=true"
+    ports:
+      - "80:8000/tcp"
+      - "443:8443/tcp"
+    volumes:
+      - ${VTTCTL_HOME}/traefik/dynamic:/dynamic:ro
+      - ${VTTCTL_HOME}/traefik/acme:/acme
+    networks:
+      - backend
+  auth:
+    environment:
+      # The login lockout trusts X-Forwarded-For only from this Traefik.
+      - TRUSTED_PROXY_HOSTS=traefik

@@ -94,14 +94,17 @@ gh attestation verify "vttctl_linux_${ARCH}" --repo llozanos81/vttctl
 
 ### From source
 
-Requires Go 1.27 or newer.
+Requires rustup; it installs the toolchain pinned in
+`rust-toolchain.toml`. The allow-listed C crate (ring) also needs
+`musl-tools` (for arm64, also `gcc-aarch64-linux-gnu` and `libc6-dev-arm64-cross`).
 
 ```bash
-CGO_ENABLED=0 go install github.com/llozanos81/vttctl/cmd/vttctl@latest
+git clone https://github.com/llozanos81/vttctl && cd vttctl
+make build          # static ./vttctl (musl) for this machine
 ```
 
-`CGO_ENABLED=0` makes a static binary. The `/admin` agent runs the same
-binary inside an Alpine container, where a glibc-linked build cannot start.
+The binary is static on purpose. The `/admin` agent runs the same binary
+inside an Alpine container, where a glibc-linked build cannot start.
 
 ### Shell completion
 
@@ -652,10 +655,10 @@ Run `vttctl --help` or `vttctl <command> --help`, or see
 
 ```bash
 make build         # ./vttctl for this machine
-make test          # unit tests with the race detector
+make test          # unit tests (cargo test)
 make integration   # Docker-backed tests (uses throwaway volumes only)
 make e2e           # full end-to-end suite in Docker-in-Docker (see below)
-make lint          # gofmt, go vet, golangci-lint
+make lint          # C only where allow-listed, rustfmt, clippy
 make docs          # regenerate docs/commands.md
 make dist          # dist/vttctl_linux_{amd64,arm64} + checksums.txt
 ```
@@ -690,7 +693,7 @@ can be rerun alone:
 make e2e-distros    # install.sh and status on every supported distribution
 make e2e-core       # upgrade chain, CLI, backups, /admin page and API, logins, vttctl upgrade
 make e2e-features   # /admin features (terminal, troubleshoot, Cloudflare, dev, services), Traefik
-make e2e E2E_RUN=TestEndToEnd/admin-web       # one group (any go test -run pattern)
+make e2e E2E_RUN=TestEndToEnd/admin-web       # one group (a regexp per level, like go test -run)
 ```
 
 A full run takes about 15 minutes. To keep it going when the terminal (or
@@ -703,7 +706,7 @@ make e2e-wait E2E_WAIT=30m          # exit 0 passed, 1 failed, 2 still running
 ```
 
 Logs, pids and exit codes are kept in `/var/tmp/vttctl-runs` (`E2E_RUNS`).
-Other options are documented in `e2e/harness_test.go`.
+Other options are documented in `tests/e2e/main.rs`.
 
 CI runs these on every push and pull request. Pushing a `v*` tag builds
 both binaries and publishes a GitHub release with `checksums.txt`, its
@@ -711,10 +714,10 @@ Sigstore signature `checksums.txt.sigstore.json`, and build provenance
 attestations.
 
 Dependencies are pinned: GitHub Actions by commit SHA, container images by
-digest (Compose files, `internal/docker`), and pm2 by version
-(`internal/build`). Dependabot proposes updates every week; update the
-images in Go code together with the Compose files (a test checks that they
-match).
+digest (Compose files, `src/docker.rs`), crates in `Cargo.lock`, and pm2
+by version (`src/build.rs`). Dependabot proposes updates every week; update
+the images in Rust code together with the Compose files (a test checks that
+they match).
 Contributors and AI agents should read [AGENTS.md](AGENTS.md).
 
 ## License

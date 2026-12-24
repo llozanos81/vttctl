@@ -1,8 +1,8 @@
-# Pinned versions (action SHAs, image digests, Go modules) only stay safe
-# if they are updated: Dependabot opens a weekly PR against develop.
-# Images referenced from Go code (internal/docker: BusyboxImage, AgentImage)
-# and pm2 (internal/build) are not scanned; update them with the Compose
-# files.
+# Pinned versions (action SHAs, image digests, crates in Cargo.lock) only
+# stay safe if they are updated: Dependabot opens a weekly PR against
+# develop. Images referenced from Rust code (src/docker.rs, traefik::IMAGE,
+# troubleshoot::SCREENSHOT_IMAGE), pm2 (src/build.rs) and the toolchain in
+# rust-toolchain.toml are not scanned; update them by hand.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -14,7 +14,7 @@ updates:
       actions:
         patterns: ["*"]
 
-  - package-ecosystem: gomod
+  - package-ecosystem: cargo
     directory: /
     target-branch: develop
     schedule:

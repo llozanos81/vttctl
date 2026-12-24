@@ -1,0 +1,19 @@
+# Managed by vttctl: generated from .env (TRAEFIK=external) by
+# `vttctl start`. Do not edit; your changes will be overwritten.
+services:
+  web:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=src_default"
+      - "traefik.http.routers.vttctl.entrypoints=websecure"
+      - "traefik.http.routers.vttctl.rule=Host(`vtt.example.com`)"
+      - "traefik.http.routers.vttctl.service=vttctl"
+      - "traefik.http.routers.vttctl.tls=true"
+      - "traefik.http.routers.vttctl.tls.certresolver=le"
+      - "traefik.http.services.vttctl.loadbalancer.server.port=80"
+    networks:
+      - traefik
+networks:
+  traefik:
+    external: true
+    name: src_default

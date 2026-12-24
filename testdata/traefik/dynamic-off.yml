@@ -1,0 +1,19 @@
+# Managed by vttctl: generated from .env by `vttctl start`. Do not edit.
+http:
+  routers:
+    vttctl:
+      rule: "Host(`vtt.example.com`)"
+      entryPoints: ["websecure"]
+      service: vttctl
+      middlewares: ["vttctl-hsts"]
+      tls:
+        certResolver: letsencrypt
+  middlewares:
+    vttctl-hsts:
+      headers:
+        stsSeconds: 31536000
+  services:
+    vttctl:
+      loadBalancer:
+        servers:
+          - url: "http://web:80"
