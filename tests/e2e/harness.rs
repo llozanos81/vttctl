@@ -17,12 +17,15 @@ pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// A free TCP port on 127.0.0.1.
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .unwrap_or_else(|e| t::fatal(format!("free port: {e}")))
+/// `N` different free TCP ports on 127.0.0.1. All stay bound until the last
+/// one is chosen: asking one by one can return the same port twice.
+pub fn free_ports<const N: usize>() -> [u16; N] {
+    let listeners = [(); N]
+        .map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| t::fatal(format!("free port: {e}"))));
+    listeners.each_ref().map(|l| match l.local_addr() {
+        Ok(a) => a.port(),
+        Err(e) => t::fatal(format!("free port: {e}")),
+    })
 }
 
 /// `n` random bytes as hex.
@@ -160,15 +163,16 @@ pub fn setup() -> Env {
     if let Err(e) = std::fs::create_dir_all(&work) {
         t::fatal(format!("{}: {e}", work.display()));
     }
+    let [prod_port, dev_port, http_port, https_port] = free_ports();
     let mut e = Env {
         bin: work.join("vttctl"),
         home: work.join("home"),
         work,
         docker_host: String::new(),
-        prod_port: free_port(),
-        dev_port: free_port(),
-        http_port: free_port(),
-        https_port: free_port(),
+        prod_port,
+        dev_port,
+        http_port,
+        https_port,
         admin_pw: String::new(),
         backups_pw: String::new(),
         docker_gid: String::new(),
