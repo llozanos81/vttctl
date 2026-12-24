@@ -27,7 +27,7 @@ harness = false
 anyhow = "1"
 bzip2 = "0.6"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-jiff = { version = "0.2", default-features = false, features = ["serde", "std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "1.1", default-features = false, features = ["serde", "std", "tz-system", "tzdb-zoneinfo"] }
 md-5 = { version = "0.10", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 rustix = { version = "1", default-features = false, features = ["fs", "std", "process", "termios"] }
